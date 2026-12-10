@@ -1,0 +1,179 @@
+import logging
+import math
+from typing import NamedTuple, override, Unpack
+
+from pyeep.models.animation import Animations, Animation
+from pyeep.nodes.component import ComponentArgs, PublicComponent
+from pyeep.animator import Animator
+
+from nsfw.restim.restim import Restim
+from nsfw.jog.app_events import (
+    AppEventPad,
+    AppEventPadValue,
+    AppEventJogDial,
+    AppEventJogDialTouch,
+)
+
+
+class PolarPos(NamedTuple):
+    """Polar position in a standard unit circle."""
+
+    #: Angle in radians
+    phi: float
+    #: Radius (from 0 to 1)
+    r: float
+
+    def to_coords(self) -> tuple[float, float]:
+        """Convert to restm coordinates."""
+        return (
+            0.5 + self.r * math.sin(self.phi) / 2,
+            0.5 + self.r * math.cos(self.phi) / 2,
+        )
+
+    @override
+    def __add__[T](self, o: T) -> T:
+        return o
+
+
+class AlphaBetaAnimations(Animations[PolarPos]):
+    def __init__(self) -> None:
+        super().__init__(zero=PolarPos(0.0, 0.0))
+
+
+class AlphaBetaAnimator(Animator[PolarPos]):
+    """Animation for (alpha, beta) sequences."""
+
+    @override
+    def get_animations(self) -> AlphaBetaAnimations:
+        return AlphaBetaAnimations()
+
+
+class CircleAnimation(Animation[PolarPos]):
+    """Move along a circle."""
+
+    def __init__(self, freq: float = 0.3, r: float = 1.0) -> None:
+        #: Frequency in Hz
+        self.freq = freq
+        #: Current phase
+        self.phi = 0.0
+        #: Circle radius
+        self.r = r
+        #: Time of the last animation tick, or None at the start
+        self.last_time_ns: int | None = None
+        #: If True, rotation is paused
+        self.hold: bool = False
+
+    def set_hold(self, hold: bool) -> None:
+        self.hold = hold
+
+    def set_r(self, r: float) -> None:
+        self.r = r
+
+    def jog_dial_command(self, name: str, value: int) -> None:
+        match name:
+            case "side":
+                self.freq += value / 300
+            case "top":
+                self.phi += value / 360 * 2 * math.pi
+
+    @override
+    def value(self, time_ns: int) -> PolarPos | None:
+        try:
+            if self.last_time_ns is None:
+                return PolarPos(self.phi, self.r)
+
+            if self.hold:
+                return PolarPos(self.phi, self.r)
+
+            # Time elapsed since the last call, in nanoseconds
+            elapsed = time_ns - self.last_time_ns
+            # Compute the angle traveled since the last tick
+            delta_phi = elapsed * 2 * math.pi * self.freq / 1_000_000_000
+            self.phi = (self.phi + delta_phi) % (2 * math.pi)
+            return PolarPos(self.phi, self.r)
+        finally:
+            self.last_time_ns = time_ns
+
+
+class TCodeGenerator(PublicComponent):
+    def __init__(
+        self, *, restim: Restim, **kwargs: Unpack[ComponentArgs]
+    ) -> None:
+        super().__init__(**kwargs)
+        self.restim = restim
+        self.circle_animation = CircleAnimation()
+
+    @override
+    async def init(self) -> None:
+        await super().init()
+        await self.start_task(self.alpha_beta_task())
+
+    async def alpha_beta_task(self) -> None:
+        FRAME_NS = 50000
+        animator = AlphaBetaAnimator("pos", FRAME_NS)
+        animator.add_at_next_tick(self.circle_animation)
+        async for val in animator.values():
+            alpha, beta = val.to_coords()
+            await self.restim.send_tcode_alpha_beta(alpha, beta)
+
+    async def on_pad_event(self, evt: AppEventPad) -> None:
+        if evt.pad != "left":
+            return
+        match evt:
+            case AppEventJogDialTouch():
+                self.circle_animation.set_hold(evt.touch)
+            case AppEventJogDial():
+                self.circle_animation.jog_dial_command(evt.name, evt.value)
+            case AppEventPadValue():
+                match evt.name:
+                    case "volume":
+                        value = evt.value / 16383
+                        self.log.info("Set volume to %f", value)
+                        await self.restim.send_tcode_volume(value)
+                    case "trim":
+                        value = evt.value / 16383
+                        self.log.info("Set radius to %f", value)
+                        self.circle_animation.set_r(value)
+                    case "tempo":
+                        # Values from 500 to 1000, default 700
+                        value = 750 + int(round(evt.value / 8192 * 250))
+                        self.log.info(
+                            "Set carrier frequency to %d from %d",
+                            value,
+                            evt.value,
+                        )
+                        await self.restim.send_tcode_carrier(value)
+                    case "hi":
+                        # Values from 0 to 100, default 70
+                        value = 50 + int(round(evt.value / 8192 * 50))
+                        self.log.info(
+                            "Set pulse frequency to %d from %d",
+                            value,
+                            evt.value,
+                        )
+                        await self.restim.send_tcode_pulse_freq(value)
+                    case "mid":
+                        # Values from 4 to 10, default 7
+                        value = 7 + int(round(evt.value / 8192 * 3))
+                        self.log.info(
+                            "Set pulse frequency to %d from %d",
+                            value,
+                            evt.value,
+                        )
+                        await self.restim.send_tcode_pulse_width(value)
+                    case "low":
+                        # Values from 0 to 1, default 0.09
+                        value = 0.5 + (evt.value / 8192) / 2
+                        self.log.info(
+                            "Set pulse random to %.2f from %d", value, evt.value
+                        )
+                        await self.restim.send_tcode_pulse_random(value)
+                    case "cfx":
+                        # Values from 2 to 20, default 2
+                        value = 11 + int(round(evt.value / 8192 * 9))
+                        self.log.info(
+                            "Set pulse rise time to %d from %d",
+                            value,
+                            evt.value,
+                        )
+                        await self.restim.send_tcode_pulse_rise_time(value)

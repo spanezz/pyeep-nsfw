@@ -1,0 +1,40 @@
+from typing import override
+
+from pyeep.app.base import AppEvent
+
+
+class AppEventPad(AppEvent):
+    def __init__(self, *, pad: str) -> None:
+        self.pad = pad
+
+
+class AppEventPadValue(AppEventPad):
+    def __init__(self, *, pad: str, name: str, value: int) -> None:
+        super().__init__(pad=pad)
+        self.name = name
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return f"val:{self.pad}:{self.name}:{self.value}"
+
+
+class AppEventJogDial(AppEventPad):
+    def __init__(self, *, pad: str, name: str, value: int) -> None:
+        super().__init__(pad=pad)
+        self.name = name
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return f"jog:{self.pad}:{self.name}:{self.value}"
+
+
+class AppEventJogDialTouch(AppEventPad):
+    def __init__(self, *, pad: str, touch: bool) -> None:
+        super().__init__(pad=pad)
+        self.touch = touch
+
+    @override
+    def __str__(self) -> str:
+        return f"touch:{self.pad}:{self.touch}"

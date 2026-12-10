@@ -98,6 +98,68 @@ class Restim(PublicComponent):
         self.log.debug("T-Code command: %s", cmd)
         await self.tcode_ws.send_str(cmd)
 
+    def tcode_percent(self, value: float) -> str:
+        """Format a value from 0 to 1 as tcode value."""
+        if value >= 1.0:
+            ival = 99999
+        else:
+            ival = round(value * 100000)
+        return f"{ival:05d}"
+
+    def tcode_int(self, value: float) -> str:
+        """Format a value as integer."""
+        return f"{round(value)}"
+
+    async def send_tcode_alpha_beta(
+        self, alpha: float, beta: float, interval: float | None = None
+    ) -> None:
+        """
+        Set the (alpha, beta) position.
+
+        :param alpha: alpha position from 0 to 1
+        :param beta: beta position from 0 to 1
+        """
+        await self.send_tcode("L0", self.tcode_percent(alpha), interval)
+        await self.send_tcode("L1", self.tcode_percent(beta), interval)
+
+    async def send_tcode_volume(
+        self, value: float, interval: float | None = None
+    ) -> None:
+        """
+        Set the volume.
+
+        :param value: volume in percentage (0 to 1)
+        :param interval: change duration time (seconds)
+        """
+        await self.send_tcode("V0", self.tcode_percent(value), interval)
+
+    async def send_tcode_carrier(
+        self, value: int = 700, interval: float | None = None
+    ) -> None:
+        """
+        Set the carrier frequency
+
+        :param value: frequency in Hz
+        :param interval: change duration time (seconds)
+        """
+        await self.send_tcode("C0", self.tcode_int(value), interval)
+
+    async def send_tcode_pulse_freq(self, value: int = 700) -> None:
+        """Set the pulse frequency (0, 100)."""
+        await self.send_tcode("P0", self.tcode_int(value))
+
+    async def send_tcode_pulse_width(self, value: int = 5) -> None:
+        """Set the pulse width (4, 10)."""
+        await self.send_tcode("P1", self.tcode_int(value))
+
+    async def send_tcode_pulse_random(self, value: float = 0.1) -> None:
+        """Set the pulse interval random, as percent (0, 1)."""
+        await self.send_tcode("P2", self.tcode_percent(value))
+
+    async def send_tcode_pulse_rise_time(self, value: int = 10) -> None:
+        """Set the pulse pulse rise time (2, 20)."""
+        await self.send_tcode("P3", self.tcode_int(value))
+
     @override
     async def receive(self, msg: Message) -> None:
         match msg:
