@@ -16,6 +16,7 @@ from nsfw.jog.restim import TCodeGenerator
 from nsfw.jog.app_events import (
     AppEventPad,
     AppEventPadValue,
+    AppEventButton,
     AppEventJogDial,
     AppEventJogDialTouch,
 )
@@ -27,16 +28,36 @@ class AppEventMIDI(AppEvent):
         self.messages = messages
 
 
-class ControlConsumer(abc.ABC):
-    channel: int
+class NoteConsumer(abc.ABC):
+    @abc.abstractmethod
+    def on_note(
+        self, channel: int, note: int, on: bool
+    ) -> list[AppEvent] | None:
+        """Handle a note on/off event."""
 
     @abc.abstractmethod
-    def on_control(self, control: int, value: int) -> list[AppEvent] | None:
+    def channels(self) -> list[int]:
+        """List channels associated to this consumer."""
+
+    @abc.abstractmethod
+    def notes(self) -> list[int]:
+        """List notes associated to this consumer."""
+
+
+class ControlConsumer(abc.ABC):
+    @abc.abstractmethod
+    def on_control(
+        self, channel: int, control: int, value: int
+    ) -> list[AppEvent] | None:
         """Handle a midi control_change event."""
 
     @abc.abstractmethod
+    def channels(self) -> list[int]:
+        """List channels associated to this consumer."""
+
+    @abc.abstractmethod
     def controls(self) -> list[int]:
-        """List controls associated to this Control."""
+        """List controls associated to this consumer."""
 
 
 class Value16(ControlConsumer):
@@ -58,7 +79,9 @@ class Value16(ControlConsumer):
         self.ref = ref
 
     @override
-    def on_control(self, control: int, value: int) -> list[AppEvent] | None:
+    def on_control(
+        self, channel: int, control: int, value: int
+    ) -> list[AppEvent] | None:
         if control == self.control:
             self.hi = value
             return []
@@ -77,11 +100,76 @@ class Value16(ControlConsumer):
             return None
 
     @override
+    def channels(self) -> list[int]:
+        return [self.channel]
+
+    @override
     def controls(self) -> list[int]:
         return [self.control, self.control + 32]
 
 
-class Pad(ControlConsumer):
+class Button(NoteConsumer):
+    def __init__(
+        self,
+        pad: str,
+        name: str,
+        channel: int,
+        note: int,
+    ) -> None:
+        self.pad = pad
+        self.name = name
+        self.channel = channel
+        self.note = note
+
+    @override
+    def channels(self) -> list[int]:
+        return [self.channel]
+
+    @override
+    def on_note(
+        self, channel: int, control: int, on: bool
+    ) -> list[AppEvent] | None:
+        return [AppEventButton(pad=self.pad, name=self.name, on=on)]
+
+    @override
+    def notes(self) -> list[int]:
+        return [self.note]
+
+
+class PerformancePad(NoteConsumer):
+    def __init__(self, pad: str, number: int, side: int) -> None:
+        self.pad = pad
+        self.name = f"performance pad {number}"
+        self.side = side
+        self.number = number
+
+    @override
+    def on_note(
+        self, channel: int, control: int, on: bool
+    ) -> list[AppEvent] | None:
+        return [AppEventButton(pad=self.pad, name=self.name, on=on)]
+
+    @override
+    def channels(self) -> list[int]:
+        base = 7 + self.side * 2
+        return [base, base + 1]
+
+    @override
+    def notes(self) -> list[int]:
+        base = self.number - 1
+        return [
+            base,
+            base + 16,
+            base + 32,
+            base + 48,
+            base + 64,
+            base + 80,
+            base + 96,
+            base + 112,
+        ]
+
+
+class Pad(ControlConsumer, NoteConsumer):
     def __init__(self, name: str, channel: int) -> None:
         self.name = name
         self.channel = channel
@@ -89,34 +177,9 @@ class Pad(ControlConsumer):
         self.held: bool = False
 
     @override
-    def __str__(self) -> str:
-        held = "yes" if self.held else "no"
-        return f"{self.name} top:{self.top_pos:.1f} side:{self.side_pos:.1f} held:{held} t:{self.tempo.value} v:{self.volume.value} trim:{self.trim.value} hi:{self.hi.value} mid:{self.mid.value} low:{self.low.value}"
-
-    @override
-    def on_control(self, control: int, value: int) -> list[AppEvent] | None:
-        match control:
-            case 33 | 34:
-                return self.move(control, value)
-        return None
-
-    @override
-    def controls(self) -> list[int]:
-        return [33, 34]
-
-    def touch(self, on: bool) -> list[AppEvent]:
-        self.held = on
-        return [AppEventJogDialTouch(pad=self.name, touch=on)]
-
-    def delta(self, value: int) -> int:
-        if value <= 0x3F:
-            return 0x3F - value - 1
-        elif value >= 0x41:
-            return value - 0x41 + 1
-        else:
-            return 0
-
-    def move(self, control: int, value: int) -> list[AppEvent] | None:
+    def on_control(
+        self, channel: int, control: int, value: int
+    ) -> list[AppEvent] | None:
         match control:
             case 33:
                 return [
@@ -130,17 +193,46 @@ class Pad(ControlConsumer):
                         pad=self.name, name="top", value=self.delta(value)
                     )
                 ]
-            case _:
-                return None
+        return None
+
+    @override
+    def channels(self) -> list[int]:
+        return [self.channel]
+
+    @override
+    def controls(self) -> list[int]:
+        return [33, 34]
+
+    @override
+    def on_note(
+        self, channel: int, note: int, on: bool
+    ) -> list[AppEvent] | None:
+        match note:
+            case 54:
+                self.held = on
+                return [AppEventJogDialTouch(pad=self.name, touch=on)]
+        return None
+
+    @override
+    def notes(self) -> list[int]:
+        return [54]
+
+    def delta(self, value: int) -> int:
+        if value <= 0x3F:
+            return 0x3F - value - 1
+        elif value >= 0x41:
+            return value - 0x41 + 1
+        else:
+            return 0
 
 
-class NotifyMIDIEvents(MIDIHandler):
+class FLX4(MIDIHandler):
     """Copy messages from JACK to the main event loop."""
 
     def __init__(
         self,
         *,
-        name: str = "NotifyMIDIEvents",
+        name: str = "FLX4",
         queue: asyncio.Queue[AppEvent],
         loop: asyncio.AbstractEventLoop,
     ) -> None:
@@ -151,6 +243,10 @@ class NotifyMIDIEvents(MIDIHandler):
         self.control_consumers: dict[int, dict[int, ControlConsumer]] = (
             defaultdict(dict)
         )
+        #: Mapping of channel numbers to [note number, consumer]
+        self.note_consumers: dict[int, dict[int, NoteConsumer]] = defaultdict(
+            dict
+        )
         for channel, pad in ((0, "left"), (1, "right")):
             self.add_control_consumer(Value16(pad, "tempo", channel, 0, -8192))
             self.add_control_consumer(Value16(pad, "volume", channel, 19))
@@ -158,31 +254,62 @@ class NotifyMIDIEvents(MIDIHandler):
             self.add_control_consumer(Value16(pad, "hi", channel, 7, 8192))
             self.add_control_consumer(Value16(pad, "mid", channel, 11, 8192))
             self.add_control_consumer(Value16(pad, "low", channel, 15, 8192))
+            self.add_note_consumer(Button(pad, "hot cue", channel, 27))
+            self.add_note_consumer(Button(pad, "keyboard", channel, 105))
+            self.add_note_consumer(Button(pad, "pad fx1", channel, 30))
+            self.add_note_consumer(Button(pad, "pad fx2", channel, 107))
+            self.add_note_consumer(Button(pad, "beat jump", channel, 32))
+            self.add_note_consumer(Button(pad, "beat loop", channel, 109))
+            self.add_note_consumer(Button(pad, "sampler", channel, 34))
+            self.add_note_consumer(Button(pad, "key shift", channel, 111))
+            self.add_note_consumer(Button(pad, "shift", channel, 63))
+            self.add_note_consumer(Button(pad, "cue", channel, 12))
+            self.add_note_consumer(Button(pad, "shift cue", channel, 72))
+            self.add_note_consumer(Button(pad, "play/pause", channel, 11))
+            self.add_note_consumer(Button(pad, "shift play/pause", channel, 14))
+            self.add_note_consumer(PerformancePad(pad, 1, channel))
+            self.add_note_consumer(PerformancePad(pad, 2, channel))
+            self.add_note_consumer(PerformancePad(pad, 3, channel))
+            self.add_note_consumer(PerformancePad(pad, 4, channel))
+            self.add_note_consumer(PerformancePad(pad, 5, channel))
+            self.add_note_consumer(PerformancePad(pad, 6, channel))
+            self.add_note_consumer(PerformancePad(pad, 7, channel))
+            self.add_note_consumer(PerformancePad(pad, 8, channel))
         self.add_control_consumer(Value16("left", "cfx", 6, 23, 8192))
         self.add_control_consumer(Value16("right", "cfx", 6, 24, 8192))
         self.pad0 = Pad("left", 0)
         self.add_control_consumer(self.pad0)
+        self.add_note_consumer(self.pad0)
         self.pad1 = Pad("right", 1)
         self.add_control_consumer(self.pad1)
+        self.add_note_consumer(self.pad1)
 
     def add_control_consumer(self, consumer: ControlConsumer) -> None:
-        for control in consumer.controls():
-            self.control_consumers[consumer.channel][control] = consumer
+        for channel in consumer.channels():
+            for control in consumer.controls():
+                self.control_consumers[channel][control] = consumer
+
+    def add_note_consumer(self, consumer: NoteConsumer) -> None:
+        for channel in consumer.channels():
+            for note in consumer.notes():
+                self.note_consumers[channel][note] = consumer
 
     def process_message(self, msg: mido.Message) -> list[AppEvent] | None:
+        """Handle a MIDI message."""
+        # NOTE: this runs in JACK's realtime thread
         match msg.type:
             case "note_on" | "note_off":
-                match msg.note:
-                    case 54:
-                        match msg.channel:
-                            case 0:
-                                return self.pad0.touch(msg.type == "note_on")
-                            case 1:
-                                return self.pad1.touch(msg.type == "note_on")
+                note_consumer = self.note_consumers[msg.channel].get(msg.note)
+                if note_consumer is not None:
+                    return note_consumer.on_note(
+                        msg.channel, msg.note, msg.type == "note_on"
+                    )
             case "control_change":
                 consumer = self.control_consumers[msg.channel].get(msg.control)
                 if consumer is not None:
-                    return consumer.on_control(msg.control, msg.value)
+                    return consumer.on_control(
+                        msg.channel, msg.control, msg.value
+                    )
         return None
 
     async def send_app_events(self, events: list[AppEvent]) -> None:
@@ -264,10 +391,10 @@ class Jog(ApplicationAsyncCmdClientApp):
 
     @override
     async def init(self) -> None:
-        notify_midi_events = NotifyMIDIEvents(
+        flx4 = FLX4(
             queue=self.main_event_queue, loop=asyncio.get_running_loop()
         )
-        self.midi_input.add_handler(notify_midi_events)
+        self.midi_input.add_handler(flx4)
         await super().init()
         await self.start_task(self.jack.main())
         await self.add_component(self.restim)

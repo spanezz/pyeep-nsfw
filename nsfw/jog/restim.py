@@ -12,6 +12,7 @@ from nsfw.jog.app_events import (
     AppEventPadValue,
     AppEventJogDial,
     AppEventJogDialTouch,
+    AppEventButton,
 )
 
 
@@ -62,9 +63,17 @@ class CircleAnimation(Animation[PolarPos]):
         self.last_time_ns: int | None = None
         #: If True, rotation is paused
         self.hold: bool = False
+        #: If True, everything is paused
+        self.pause: bool = False
 
     def set_hold(self, hold: bool) -> None:
         self.hold = hold
+
+    def set_pause(self, pause: bool) -> None:
+        self.pause = pause
+
+    def set_phi(self, phi: float) -> None:
+        self.phi = phi
 
     def set_r(self, r: float) -> None:
         self.r = r
@@ -82,7 +91,7 @@ class CircleAnimation(Animation[PolarPos]):
             if self.last_time_ns is None:
                 return PolarPos(self.phi, self.r)
 
-            if self.hold:
+            if self.hold or self.pause:
                 return PolarPos(self.phi, self.r)
 
             # Time elapsed since the last call, in nanoseconds
@@ -102,6 +111,15 @@ class TCodeGenerator(PublicComponent):
         super().__init__(**kwargs)
         self.restim = restim
         self.circle_animation = CircleAnimation()
+        #: Last set volume
+        self.volume: float = 0
+        #: Paused state
+        self.pause: bool = False
+        #: True when we just entered pause, used to avoid resuming from pause
+        #: when the play/pause button is depressed
+        self.just_paused: bool = False
+        #: Saved phi value for cue button
+        self.cue_phi: float = 0.0
 
     @override
     async def init(self) -> None:
@@ -116,6 +134,16 @@ class TCodeGenerator(PublicComponent):
             alpha, beta = val.to_coords()
             await self.restim.send_tcode_alpha_beta(alpha, beta)
 
+    async def set_pause(self, on: bool) -> None:
+        """Set pause state."""
+        self.circle_animation.set_pause(on)
+        self.pause = on
+        self.log.info("Pause state: %s", self.pause)
+        if self.pause:
+            await self.restim.send_tcode_volume(0)
+        else:
+            await self.restim.send_tcode_volume(self.volume)
+
     async def on_pad_event(self, evt: AppEventPad) -> None:
         if evt.pad != "left":
             return
@@ -129,7 +157,9 @@ class TCodeGenerator(PublicComponent):
                     case "volume":
                         value = evt.value / 16383
                         self.log.info("Set volume to %f", value)
-                        await self.restim.send_tcode_volume(value)
+                        self.volume = value
+                        if not self.pause:
+                            await self.restim.send_tcode_volume(value)
                     case "trim":
                         value = evt.value / 16383
                         self.log.info("Set radius to %f", value)
@@ -177,3 +207,30 @@ class TCodeGenerator(PublicComponent):
                             evt.value,
                         )
                         await self.restim.send_tcode_pulse_rise_time(value)
+                    case _:
+                        self.log.info("unhandled pad %s", evt)
+            case AppEventButton():
+                match evt.name:
+                    case "play/pause":
+                        if evt.on:
+                            if not self.pause:
+                                await self.set_pause(True)
+                                self.just_paused = True
+                        else:
+                            if self.pause:
+                                if self.just_paused:
+                                    self.just_paused = False
+                                else:
+                                    await self.set_pause(False)
+                    case "shift play/pause":
+                        await self.set_pause(not self.pause)
+                    case "shift cue":
+                        if evt.on:
+                            self.cue_phi = self.circle_animation.phi
+                            self.log.info("angle saved for cue button")
+                    case "cue":
+                        if evt.on:
+                            self.circle_animation.set_phi(self.cue_phi)
+                            self.log.info("angle restored by cue button")
+                    case _:
+                        self.log.info("unhandled button %s", evt)
