@@ -341,35 +341,31 @@ class RestimControl(PublicComponent):
                             value,
                             evt.value,
                         )
-
-                    #     value = evt.value / 16383
-                    #     self.log.info("Set radius to %f", value)
-                    #     self.circle_animation.set_r(value)
-                    # case "hi":
-                    #     # Values from 0 to 100, default 70
-                    #     value = 50 + int(round(evt.value / 8192 * 50))
-                    #     self.log.info(
-                    #         "Set pulse frequency to %d from %d",
-                    #         value,
-                    #         evt.value,
-                    #     )
-                    #     await self.restim.send_tcode_pulse_freq(value)
-                    # case "mid":
-                    #     # Values from 4 to 10, default 7
-                    #     value = 7 + int(round(evt.value / 8192 * 3))
-                    #     self.log.info(
-                    #         "Set pulse frequency to %d from %d",
-                    #         value,
-                    #         evt.value,
-                    #     )
-                    #     await self.restim.send_tcode_pulse_width(value)
-                    # case "low":
-                    #     # Values from 0 to 1, default 0.09
-                    #     value = 0.5 + (evt.value / 8192) / 2
-                    #     self.log.info(
-                    #         "Set pulse random to %.2f from %d", value, evt.value
-                    #     )
-                    #     await self.restim.send_tcode_pulse_random(value)
+                    case "hi":
+                        # Values from 0 to 100, default 70
+                        value = 50 + int(round(evt.value / 8192 * 50))
+                        self.log.info(
+                            "Set pulse frequency to %d from %d",
+                            value,
+                            evt.value,
+                        )
+                        await self.restim.send_tcode_pulse_freq(value)
+                    case "mid":
+                        # Values from 4 to 10, default 7
+                        value = 7 + int(round(evt.value / 8192 * 3))
+                        self.log.info(
+                            "Set pulse width to %d from %d",
+                            value,
+                            evt.value,
+                        )
+                        await self.restim.send_tcode_pulse_width(value)
+                    case "low":
+                        # Values from 0 to 1, default 0.09
+                        value = 0.5 + (evt.value / 8192) / 2
+                        self.log.info(
+                            "Set pulse random to %.2f from %d", value, evt.value
+                        )
+                        await self.restim.send_tcode_pulse_random(value)
                     # case "cfx":
                     #     # Values from 2 to 20, default 2
                     #     value = 11 + int(round(evt.value / 8192 * 9))
