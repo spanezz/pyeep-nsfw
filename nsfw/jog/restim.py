@@ -88,10 +88,13 @@ class CircleAnimation(Animation[PolarPos]):
     def set_r(self, r: float) -> None:
         self.r = r
 
-    def jog_dial_command(self, name: str, value: int) -> None:
+    def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
         match name:
             case "side":
-                self.freq += value / 720
+                if shift:
+                    self.r = numpy.clip(self.r + value / 360, 0, 1)
+                else:
+                    self.freq += value / 720
             case "top":
                 self.phi += value / 720 * 2 * math.pi
 
@@ -302,7 +305,9 @@ class RestimControl(PublicComponent):
                 if evt.shift:
                     self.circle_animation.freq = 0.0
             case AppEventJogDial():
-                self.circle_animation.jog_dial_command(evt.name, evt.value)
+                self.circle_animation.jog_dial_command(
+                    evt.name, evt.value, evt.shift
+                )
             case AppEventPadValue():
                 match evt.name:
                     case "volume":

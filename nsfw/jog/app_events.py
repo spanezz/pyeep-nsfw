@@ -20,10 +20,13 @@ class AppEventPadValue(AppEventPad):
 
 
 class AppEventJogDial(AppEventPad):
-    def __init__(self, *, deck: str, name: str, value: int) -> None:
+    def __init__(
+        self, *, deck: str, name: str, value: int, shift: bool
+    ) -> None:
         super().__init__(deck=deck)
         self.name = name
         self.value = value
+        self.shift = shift
 
     @override
     def __str__(self) -> str:

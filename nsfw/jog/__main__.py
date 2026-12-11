@@ -130,10 +130,15 @@ class Button(NoteConsumer):
     def channels(self) -> list[int]:
         return [self.channel]
 
+    def event(self, on: bool) -> None:
+        """Hook to trigger extra action on press/release."""
+        pass
+
     @override
     def on_note(
         self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
+        self.event(on)
         return [AppEventButton(deck=self.deck.name, name=self.name, on=on)]
 
     @override
@@ -143,13 +148,14 @@ class Button(NoteConsumer):
 
 class PerformancePadTab(Button):
     @override
-    def on_note(
-        self, channel: int, note: int, on: bool
-    ) -> list[AppEvent] | None:
-        res = super().on_note(channel, note, on)
-        if res:
-            self.deck.tab_leds.set_current(self.note)
-        return res
+    def event(self, on: bool) -> None:
+        self.deck.tab_leds.set_current(self.note)
+
+
+class ShiftButton(Button):
+    @override
+    def event(self, on: bool) -> None:
+        self.deck.shift = on
 
 
 class PerformancePad(NoteConsumer):
@@ -220,12 +226,16 @@ class JogDial(ControlConsumer, NoteConsumer):
                         deck=self.deck.name,
                         name="side",
                         value=self.delta(value),
+                        shift=self.deck.shift,
                     )
                 ]
             case 34 | 41:
                 return [
                     AppEventJogDial(
-                        deck=self.deck.name, name="top", value=self.delta(value)
+                        deck=self.deck.name,
+                        name="top",
+                        value=self.delta(value),
+                        shift=False,
                     )
                 ]
         return None
@@ -293,6 +303,7 @@ class Deck:
         self.idx = idx
         self.jog_dial = JogDial(self, idx)
         self.tab_leds = PerformancePadTabLeds(flx4, idx)
+        self.shift: bool = False
         flx4.add_control_consumer(self.jog_dial)
         flx4.add_note_consumer(self.jog_dial)
         flx4.add_control_consumer(Value16(self, "tempo", idx, 0, -8192))
@@ -309,7 +320,7 @@ class Deck:
         flx4.add_note_consumer(PerformancePadTab(self, "beat loop", idx, 109))
         flx4.add_note_consumer(PerformancePadTab(self, "sampler", idx, 34))
         flx4.add_note_consumer(PerformancePadTab(self, "key shift", idx, 111))
-        flx4.add_note_consumer(Button(self, "shift", idx, 63))
+        flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
         flx4.add_note_consumer(Button(self, "cue", idx, 12))
         flx4.add_note_consumer(Button(self, "shift cue", idx, 72))
         flx4.add_note_consumer(Button(self, "play/pause", idx, 11))
