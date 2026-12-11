@@ -158,21 +158,33 @@ class PerformancePad(NoteConsumer):
         self.name = f"performance pad {number}"
         self.side = side
         self.number = number
+        self.base_channel = 7 + self.side * 2
+        self.active = [False, False]
 
     @override
     def on_note(
         self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
-        shift = (note - (self.number - 1)) >> 4
+        # React only on button press, ignore release
+        if not on:
+            return []
+        shift = channel != self.base_channel
+        self.active[int(shift)] = not self.active[int(shift)]
+        self.deck.flx4.set_led(channel, note, self.active[int(shift)])
+        tab = (note - (self.number - 1)) >> 4
         return [
             AppEventPerformancePad(
-                deck=self.deck.name, number=self.number, shift=shift, on=on
+                deck=self.deck.name,
+                number=self.number,
+                tab=tab,
+                shift=shift,
+                on=self.active[int(shift)],
             )
         ]
 
     @override
     def channels(self) -> list[int]:
-        base = 7 + self.side * 2
+        base = self.base_channel
         return [base, base + 1]
 
     @override
@@ -380,7 +392,7 @@ class FLX4(MIDIHandler):
             "note_on",
             channel=channel,
             note=note,
-            velocity=00 if on else 0x7F,
+            velocity=0x7F if on else 0,
         )
         assert self.command_port is not None
         self.command_port.write_midi_event(0, cmd.bin())

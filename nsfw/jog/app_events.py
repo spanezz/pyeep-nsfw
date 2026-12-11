@@ -53,12 +53,15 @@ class AppEventButton(AppEventPad):
 
 
 class AppEventPerformancePad(AppEventPad):
-    def __init__(self, *, deck: str, number: int, shift: int, on: bool) -> None:
+    def __init__(
+        self, *, deck: str, number: int, tab: int, shift: bool, on: bool
+    ) -> None:
         super().__init__(deck=deck)
         self.number = number
+        self.tab = tab
         self.shift = shift
         self.on = on
 
     @override
     def __str__(self) -> str:
-        return f"perfpad:{self.deck}:{self.number}:{self.shift}:{self.on}"
+        return f"perfpad:{self.deck}:{self.number}:{self.tab}:{self.shift}:{self.on}"

@@ -148,12 +148,12 @@ class SquareWaveAnimation(PerformancePadAnimation):
     @override
     @classmethod
     def for_event(cls, evt: AppEventPerformancePad) -> Self:
-        if evt.shift >= 4:
+        if evt.tab >= 4:
             depth = 0.2
         else:
             depth = 0.1
 
-        shift = (evt.shift % 4) + 1
+        shift = (evt.tab % 4) + 1
         match evt.number:
             case 1:
                 name = "rumble"
@@ -194,15 +194,22 @@ class SquareWaveAnimation(PerformancePadAnimation):
         return self.depth * (1 + numpy.sign(math.sin(phi))) / 2
 
 
-PERFORMANCE_PAD_ANIMATIONS: list[type[PerformancePadAnimation] | None] = [
-    SquareWaveAnimation,
-    SquareWaveAnimation,
-    SquareWaveAnimation,
-    None,
-    None,
-    None,
-    None,
-    None,
+PERFORMANCE_PAD_ANIMATION_BANKS: list[
+    list[type[PerformancePadAnimation] | None]
+] = [
+    [
+        SquareWaveAnimation,
+        SquareWaveAnimation,
+        SquareWaveAnimation,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ],
+    [None] * 8,
+    [None] * 8,
+    [None] * 8,
 ]
 
 
@@ -246,9 +253,12 @@ class TCodeGenerator(PublicComponent):
         #: Volume animator
         self.volume_animator = PowerAnimator("volume", 50000)
         self.volume_animator.add_at_next_tick(self.base_volume_animation)
-        self.performance_pad_animations: list[Animation[float] | None] = [
-            None
-        ] * 8
+        self.performance_pad_animations: list[list[Animation[float] | None]] = [
+            [None] * 8,
+            [None] * 8,
+            [None] * 8,
+            [None] * 8,
+        ]
         #: Paused state
         self.pause: bool = False
         #: True when we just entered pause, used to avoid resuming from pause
@@ -372,27 +382,27 @@ class TCodeGenerator(PublicComponent):
                     case _:
                         self.log.info("unhandled button %s", evt)
             case AppEventPerformancePad():
-                if evt.on:
-                    idx = evt.number - 1
-                    animation_cls = PERFORMANCE_PAD_ANIMATIONS[idx]
-                    if animation_cls is None:
-                        self.log.info("No animation for %s", evt)
-                    else:
-                        animation = animation_cls.for_event(evt)
-                        if (
-                            old := self.performance_pad_animations[idx]
-                        ) is not None:
-                            old.stop()
-                            self.performance_pad_animations[idx] = None
-                            if animation != old:
-                                self.volume_animator.add_at_next_tick(animation)
-                                self.performance_pad_animations[idx] = animation
-                                self.log.info(
-                                    "Animation %s replaced %s", animation, old
-                                )
-                            else:
-                                self.log.info("Animation %s stopped", old)
+                self.log.info("performance pad %s", evt)
+                idx = evt.number - 1
+                if not evt.shift:
+                    if (
+                        old := self.performance_pad_animations[evt.tab][idx]
+                    ) is not None:
+                        old.stop()
+                        self.performance_pad_animations[evt.tab][idx] = None
+                        self.log.info("Animation %s stopped", old)
+
+                    if evt.on:
+                        animation_bank = PERFORMANCE_PAD_ANIMATION_BANKS[
+                            evt.tab
+                        ]
+                        animation_cls = animation_bank[idx]
+                        if animation_cls is None:
+                            self.log.info("No animation for %s", evt)
                         else:
+                            animation = animation_cls.for_event(evt)
                             self.volume_animator.add_at_next_tick(animation)
-                            self.performance_pad_animations[idx] = animation
+                            self.performance_pad_animations[evt.tab][
+                                idx
+                            ] = animation
                             self.log.info("Animation %s started", animation)
