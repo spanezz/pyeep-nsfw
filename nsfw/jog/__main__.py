@@ -5,6 +5,7 @@ import asyncio
 from typing import override, Unpack
 from collections import defaultdict
 
+import jack
 import mido
 
 from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp
@@ -65,13 +66,13 @@ class ControlConsumer(abc.ABC):
 class Value16(ControlConsumer):
     def __init__(
         self,
-        pad: str,
+        deck: "Deck",
         name: str,
         channel: int,
         control: int,
         ref: int | None = None,
     ) -> None:
-        self.pad = pad
+        self.deck = deck
         self.name = name
         self.channel = channel
         self.control = control
@@ -96,7 +97,9 @@ class Value16(ControlConsumer):
             else:
                 self.value = abs_value - self.ref
             return [
-                AppEventPadValue(pad=self.pad, name=self.name, value=self.value)
+                AppEventPadValue(
+                    deck=self.deck.name, name=self.name, value=self.value
+                )
             ]
         else:
             return None
@@ -113,12 +116,12 @@ class Value16(ControlConsumer):
 class Button(NoteConsumer):
     def __init__(
         self,
-        pad: str,
+        deck: "Deck",
         name: str,
         channel: int,
         note: int,
     ) -> None:
-        self.pad = pad
+        self.deck = deck
         self.name = name
         self.channel = channel
         self.note = note
@@ -131,16 +134,27 @@ class Button(NoteConsumer):
     def on_note(
         self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
-        return [AppEventButton(pad=self.pad, name=self.name, on=on)]
+        return [AppEventButton(deck=self.deck.name, name=self.name, on=on)]
 
     @override
     def notes(self) -> list[int]:
         return [self.note]
 
 
+class PerformancePadTab(Button):
+    @override
+    def on_note(
+        self, channel: int, note: int, on: bool
+    ) -> list[AppEvent] | None:
+        res = super().on_note(channel, note, on)
+        if res:
+            self.deck.tab_leds.set_current(self.note)
+        return res
+
+
 class PerformancePad(NoteConsumer):
-    def __init__(self, pad: str, number: int, side: int) -> None:
-        self.pad = pad
+    def __init__(self, deck: "Deck", number: int, side: int) -> None:
+        self.deck = deck
         self.name = f"performance pad {number}"
         self.side = side
         self.number = number
@@ -152,7 +166,7 @@ class PerformancePad(NoteConsumer):
         shift = (note - (self.number - 1)) >> 4
         return [
             AppEventPerformancePad(
-                pad=self.pad, number=self.number, shift=shift, on=on
+                deck=self.deck.name, number=self.number, shift=shift, on=on
             )
         ]
 
@@ -176,9 +190,9 @@ class PerformancePad(NoteConsumer):
         ]
 
 
-class Pad(ControlConsumer, NoteConsumer):
-    def __init__(self, name: str, channel: int) -> None:
-        self.name = name
+class JogDial(ControlConsumer, NoteConsumer):
+    def __init__(self, deck: "Deck", channel: int) -> None:
+        self.deck = deck
         self.channel = channel
         #: True if held
         self.held: bool = False
@@ -191,13 +205,15 @@ class Pad(ControlConsumer, NoteConsumer):
             case 33:
                 return [
                     AppEventJogDial(
-                        pad=self.name, name="side", value=self.delta(value)
+                        deck=self.deck.name,
+                        name="side",
+                        value=self.delta(value),
                     )
                 ]
             case 34 | 41:
                 return [
                     AppEventJogDial(
-                        pad=self.name, name="top", value=self.delta(value)
+                        deck=self.deck.name, name="top", value=self.delta(value)
                     )
                 ]
         return None
@@ -218,12 +234,16 @@ class Pad(ControlConsumer, NoteConsumer):
             case 54:
                 self.held = on
                 return [
-                    AppEventJogDialTouch(pad=self.name, touch=on, shift=False)
+                    AppEventJogDialTouch(
+                        deck=self.deck.name, touch=on, shift=False
+                    )
                 ]
             case 103:
                 self.held = on
                 return [
-                    AppEventJogDialTouch(pad=self.name, touch=on, shift=True)
+                    AppEventJogDialTouch(
+                        deck=self.deck.name, touch=on, shift=True
+                    )
                 ]
         return None
 
@@ -240,6 +260,63 @@ class Pad(ControlConsumer, NoteConsumer):
             return 0
 
 
+class PerformancePadTabLeds:
+    """Control performance pad tab LEDs."""
+
+    def __init__(self, flx4: "FLX4", deck: int) -> None:
+        self.flx4 = flx4
+        self.deck = deck
+        self.current = 27
+
+    def set_current(self, note: int) -> None:
+        self.flx4.set_led(self.deck, self.current, False)
+        self.flx4.set_led(self.deck, note, True)
+        self.current = note
+
+
+class Deck:
+    def __init__(self, flx4: "FLX4", name: str, idx: int) -> None:
+        self.flx4 = flx4
+        self.name = name
+        self.idx = idx
+        self.jog_dial = JogDial(self, idx)
+        self.tab_leds = PerformancePadTabLeds(flx4, idx)
+        flx4.add_control_consumer(self.jog_dial)
+        flx4.add_note_consumer(self.jog_dial)
+        flx4.add_control_consumer(Value16(self, "tempo", idx, 0, -8192))
+        flx4.add_control_consumer(Value16(self, "volume", idx, 19))
+        flx4.add_control_consumer(Value16(self, "trim", idx, 4))
+        flx4.add_control_consumer(Value16(self, "hi", idx, 7, 8192))
+        flx4.add_control_consumer(Value16(self, "mid", idx, 11, 8192))
+        flx4.add_control_consumer(Value16(self, "low", idx, 15, 8192))
+        flx4.add_note_consumer(PerformancePadTab(self, "hot cue", idx, 27))
+        flx4.add_note_consumer(PerformancePadTab(self, "keyboard", idx, 105))
+        flx4.add_note_consumer(PerformancePadTab(self, "pad fx1", idx, 30))
+        flx4.add_note_consumer(PerformancePadTab(self, "pad fx2", idx, 107))
+        flx4.add_note_consumer(PerformancePadTab(self, "beat jump", idx, 32))
+        flx4.add_note_consumer(PerformancePadTab(self, "beat loop", idx, 109))
+        flx4.add_note_consumer(PerformancePadTab(self, "sampler", idx, 34))
+        flx4.add_note_consumer(PerformancePadTab(self, "key shift", idx, 111))
+        flx4.add_note_consumer(Button(self, "shift", idx, 63))
+        flx4.add_note_consumer(Button(self, "cue", idx, 12))
+        flx4.add_note_consumer(Button(self, "shift cue", idx, 72))
+        flx4.add_note_consumer(Button(self, "play/pause", idx, 11))
+        flx4.add_note_consumer(Button(self, "shift play/pause", idx, 14))
+        flx4.add_note_consumer(PerformancePad(self, 1, idx))
+        flx4.add_note_consumer(PerformancePad(self, 2, idx))
+        flx4.add_note_consumer(PerformancePad(self, 3, idx))
+        flx4.add_note_consumer(PerformancePad(self, 4, idx))
+        flx4.add_note_consumer(PerformancePad(self, 5, idx))
+        flx4.add_note_consumer(PerformancePad(self, 6, idx))
+        flx4.add_note_consumer(PerformancePad(self, 7, idx))
+        flx4.add_note_consumer(PerformancePad(self, 8, idx))
+        flx4.add_control_consumer(Value16(self, "cfx", 6, 23 + idx, 8192))
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
 class FLX4(MIDIHandler):
     """Copy messages from JACK to the main event loop."""
 
@@ -251,6 +328,7 @@ class FLX4(MIDIHandler):
         loop: asyncio.AbstractEventLoop,
     ) -> None:
         super().__init__(name=name)
+        self.command_port: jack.OwnMidiPort | None = None
         self.queue = queue
         self.loop = loop
         #: Mapping of channel numbers to [control number, consumer]
@@ -261,42 +339,30 @@ class FLX4(MIDIHandler):
         self.note_consumers: dict[int, dict[int, NoteConsumer]] = defaultdict(
             dict
         )
-        for channel, pad in ((0, "left"), (1, "right")):
-            self.add_control_consumer(Value16(pad, "tempo", channel, 0, -8192))
-            self.add_control_consumer(Value16(pad, "volume", channel, 19))
-            self.add_control_consumer(Value16(pad, "trim", channel, 4))
-            self.add_control_consumer(Value16(pad, "hi", channel, 7, 8192))
-            self.add_control_consumer(Value16(pad, "mid", channel, 11, 8192))
-            self.add_control_consumer(Value16(pad, "low", channel, 15, 8192))
-            self.add_note_consumer(Button(pad, "hot cue", channel, 27))
-            self.add_note_consumer(Button(pad, "keyboard", channel, 105))
-            self.add_note_consumer(Button(pad, "pad fx1", channel, 30))
-            self.add_note_consumer(Button(pad, "pad fx2", channel, 107))
-            self.add_note_consumer(Button(pad, "beat jump", channel, 32))
-            self.add_note_consumer(Button(pad, "beat loop", channel, 109))
-            self.add_note_consumer(Button(pad, "sampler", channel, 34))
-            self.add_note_consumer(Button(pad, "key shift", channel, 111))
-            self.add_note_consumer(Button(pad, "shift", channel, 63))
-            self.add_note_consumer(Button(pad, "cue", channel, 12))
-            self.add_note_consumer(Button(pad, "shift cue", channel, 72))
-            self.add_note_consumer(Button(pad, "play/pause", channel, 11))
-            self.add_note_consumer(Button(pad, "shift play/pause", channel, 14))
-            self.add_note_consumer(PerformancePad(pad, 1, channel))
-            self.add_note_consumer(PerformancePad(pad, 2, channel))
-            self.add_note_consumer(PerformancePad(pad, 3, channel))
-            self.add_note_consumer(PerformancePad(pad, 4, channel))
-            self.add_note_consumer(PerformancePad(pad, 5, channel))
-            self.add_note_consumer(PerformancePad(pad, 6, channel))
-            self.add_note_consumer(PerformancePad(pad, 7, channel))
-            self.add_note_consumer(PerformancePad(pad, 8, channel))
-        self.add_control_consumer(Value16("left", "cfx", 6, 23, 8192))
-        self.add_control_consumer(Value16("right", "cfx", 6, 24, 8192))
-        self.pad0 = Pad("left", 0)
-        self.add_control_consumer(self.pad0)
-        self.add_note_consumer(self.pad0)
-        self.pad1 = Pad("right", 1)
-        self.add_control_consumer(self.pad1)
-        self.add_note_consumer(self.pad1)
+        self.deck0 = Deck(self, "left", 0)
+        self.deck1 = Deck(self, "right", 1)
+
+    @override
+    def register(self, midi_input: "MIDIInput") -> None:
+        super().register(midi_input)
+        PORT_NAME = "DDJ-FLX4 MIDI 1 (playback)"
+        command_port = midi_input.jack_client.midi_outports.register(
+            "FLX4 commands"
+        )
+        assert isinstance(command_port, jack.OwnMidiPort)
+        self.command_port = command_port
+        flx4_input_port: jack.MidiPort | None = None
+        for port in midi_input.jack_client.get_ports(
+            is_midi=True, is_output=False
+        ):
+            if port.shortname == PORT_NAME:
+                assert isinstance(port, jack.MidiPort)
+                flx4_input_port = port
+                break
+        if flx4_input_port is None:
+            logging.error("MIDI command port %r not found", PORT_NAME)
+        else:
+            midi_input.jack_client.connect(self.command_port, flx4_input_port)
 
     def add_control_consumer(self, consumer: ControlConsumer) -> None:
         for channel in consumer.channels():
@@ -308,6 +374,17 @@ class FLX4(MIDIHandler):
             for note in consumer.notes():
                 self.note_consumers[channel][note] = consumer
 
+    def set_led(self, channel: int, note: int, on: bool) -> None:
+        """Turn off or on a LED."""
+        cmd = mido.Message(
+            "note_on",
+            channel=channel,
+            note=note,
+            velocity=00 if on else 0x7F,
+        )
+        assert self.command_port is not None
+        self.command_port.write_midi_event(0, cmd.bin())
+
     def process_message(self, msg: mido.Message) -> list[AppEvent] | None:
         """Handle a MIDI message."""
         # NOTE: this runs in JACK's realtime thread
@@ -318,6 +395,7 @@ class FLX4(MIDIHandler):
                     return note_consumer.on_note(
                         msg.channel, msg.note, msg.type == "note_on"
                     )
+
             case "control_change":
                 consumer = self.control_consumers[msg.channel].get(msg.control)
                 if consumer is not None:

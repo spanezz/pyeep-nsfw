@@ -282,7 +282,7 @@ class TCodeGenerator(PublicComponent):
         self.log.info("Pause state: %s", self.pause)
 
     async def on_pad_event(self, evt: AppEventPad) -> None:
-        if evt.pad != "left":
+        if evt.deck != "left":
             return
         match evt:
             case AppEventJogDialTouch():
