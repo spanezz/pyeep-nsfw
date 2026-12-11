@@ -31,13 +31,14 @@ class AppEventJogDial(AppEventPad):
 
 
 class AppEventJogDialTouch(AppEventPad):
-    def __init__(self, *, pad: str, touch: bool) -> None:
+    def __init__(self, *, pad: str, touch: bool, shift: bool) -> None:
         super().__init__(pad=pad)
         self.touch = touch
+        self.shift = shift
 
     @override
     def __str__(self) -> str:
-        return f"touch:{self.pad}:{self.touch}"
+        return f"touch:{self.pad}:{self.touch}:{self.shift}"
 
 
 class AppEventButton(AppEventPad):

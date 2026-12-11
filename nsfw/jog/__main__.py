@@ -194,7 +194,7 @@ class Pad(ControlConsumer, NoteConsumer):
                         pad=self.name, name="side", value=self.delta(value)
                     )
                 ]
-            case 34:
+            case 34 | 41:
                 return [
                     AppEventJogDial(
                         pad=self.name, name="top", value=self.delta(value)
@@ -208,7 +208,7 @@ class Pad(ControlConsumer, NoteConsumer):
 
     @override
     def controls(self) -> list[int]:
-        return [33, 34]
+        return [33, 34, 41]
 
     @override
     def on_note(
@@ -217,12 +217,19 @@ class Pad(ControlConsumer, NoteConsumer):
         match note:
             case 54:
                 self.held = on
-                return [AppEventJogDialTouch(pad=self.name, touch=on)]
+                return [
+                    AppEventJogDialTouch(pad=self.name, touch=on, shift=False)
+                ]
+            case 103:
+                self.held = on
+                return [
+                    AppEventJogDialTouch(pad=self.name, touch=on, shift=True)
+                ]
         return None
 
     @override
     def notes(self) -> list[int]:
-        return [54]
+        return [54, 103]
 
     def delta(self, value: int) -> int:
         if value <= 0x3F:

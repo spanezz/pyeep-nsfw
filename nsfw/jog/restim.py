@@ -287,6 +287,8 @@ class TCodeGenerator(PublicComponent):
         match evt:
             case AppEventJogDialTouch():
                 self.circle_animation.set_hold(evt.touch)
+                if evt.shift:
+                    self.circle_animation.freq = 0.0
             case AppEventJogDial():
                 self.circle_animation.jog_dial_command(evt.name, evt.value)
             case AppEventPadValue():
