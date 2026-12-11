@@ -14,7 +14,7 @@ from pyeep.midisynth.jack import JackClient, MIDIHandler, MIDIInput
 from pyeep.midisynth.messages import MIDIMessage, MIDIMessages
 
 from nsfw.restim.restim import Restim
-from nsfw.jog.restim import TCodeGenerator
+from nsfw.jog.restim import RestimControl
 from nsfw.jog.app_events import (
     AppEventPad,
     AppEventPadValue,
@@ -452,7 +452,7 @@ class Jog(ApplicationAsyncCmdClientApp):
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
-        self.tcode_generator = TCodeGenerator(
+        self.tcode_generator = RestimControl(
             name="tcode", hub=self, restim=self.restim
         )
         self.jack = JackClient(self.name, log=self.log)

@@ -1,7 +1,8 @@
 import abc
 import logging
 import math
-from typing import NamedTuple, override, Unpack, Self, Any
+from functools import partial
+from typing import NamedTuple, override, Unpack, Self, Any, Callable
 
 import numpy
 
@@ -127,15 +128,21 @@ class BaseVolumeAnimation(Animation[float]):
         self.base = value
 
 
+class PerformancePadAnimationTunables:
+    """Common tunables for performance pad animations."""
+
+    def __init__(self) -> None:
+        #: Base frequency scaling (-1 to 1)
+        self.freq_scale = 0
+        #: Base depth (0 to 1)
+        self.depth = 0.1
+
+
 class PerformancePadAnimation(Animation[float], abc.ABC):
     """Animation tied to a performance pad."""
 
-    @classmethod
-    @abc.abstractmethod
-    def for_event(cls, evt: AppEventPerformancePad) -> Self:
-        """Instantiate an animation from a performance pad press."""
-
-    def __init__(self) -> None:
+    def __init__(self, params: PerformancePadAnimationTunables) -> None:
+        self.params = params
         self.stop_requested: bool = False
 
     def stop(self) -> None:
@@ -145,62 +152,52 @@ class PerformancePadAnimation(Animation[float], abc.ABC):
 class SquareWaveAnimation(PerformancePadAnimation):
     """Square wave with the given frequency, from -depth to +depth."""
 
-    @override
-    @classmethod
-    def for_event(cls, evt: AppEventPerformancePad) -> Self:
-        if evt.tab >= 4:
-            depth = 0.2
-        else:
-            depth = 0.1
-
-        shift = (evt.tab % 4) + 1
-        match evt.number:
-            case 1:
-                name = "rumble"
-                freq = shift * 5
-            case 2:
-                name = "pulse"
-                freq = shift
-            case 3:
-                name = "long zap"
-                freq = 1 / shift
-            case _:
-                name = "undefined"
-                freq = shift * 3
-
-        return cls(name=name, freq=freq, depth=depth)
-
-    def __init__(self, *, name: str, freq: float, depth: float) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        *,
+        params: PerformancePadAnimationTunables,
+        name: str,
+        freq: Callable[[float], float] = lambda x: x,
+    ) -> None:
+        super().__init__(params)
         self.name = name
+        #: Modifier function over the base frequency
         self.freq = freq
-        self.depth = depth
-
-    @override
-    def __eq__(self, o: Any) -> bool:
-        if not isinstance(o, self.__class__):
-            return False
-        return self.freq == o.freq and self.depth == o.depth
 
     @override
     def __str__(self) -> str:
-        return f"{self.name}:{self.freq}Hz:d{self.depth}"
+        return self.name
 
     @override
     def value(self, time_ns: int) -> float | None:
         if self.stop_requested:
             return None
-        phi = 2 * math.pi * time_ns * self.freq / 1_000_000_000
-        return self.depth * (1 + numpy.sign(math.sin(phi))) / 2
+        freq = self.freq(self.params.freq_scale)
+        depth = self.params.depth
+        phi = 2 * math.pi * time_ns * freq / 1_000_000_000
+        return depth * (1 + numpy.sign(math.sin(phi))) / 2
 
 
 PERFORMANCE_PAD_ANIMATION_BANKS: list[
     list[type[PerformancePadAnimation] | None]
 ] = [
     [
-        SquareWaveAnimation,
-        SquareWaveAnimation,
-        SquareWaveAnimation,
+        partial(
+            SquareWaveAnimation,
+            name="rumble",
+            freq=lambda f: 5 + 15 * (f + 1) / 2,
+        ),
+        partial(
+            SquareWaveAnimation,
+            name="pulse",
+            freq=lambda f: 2 + 3 * (f + 1) / 2,
+        ),
+        # TODO: replace with a sine wave
+        partial(
+            SquareWaveAnimation,
+            name="long zap",
+            freq=lambda f: 0.1 + (f + 1) / 2,
+        ),
         None,
         None,
         None,
@@ -237,7 +234,9 @@ class EstimModulation:
         await self.restim.send_tcode_volume(volume)
 
 
-class TCodeGenerator(PublicComponent):
+class RestimControl(PublicComponent):
+    """Get events from a DJ console and use them to control Restim."""
+
     def __init__(
         self, *, restim: Restim, **kwargs: Unpack[ComponentArgs]
     ) -> None:
@@ -253,6 +252,9 @@ class TCodeGenerator(PublicComponent):
         #: Volume animator
         self.volume_animator = PowerAnimator("volume", 50000)
         self.volume_animator.add_at_next_tick(self.base_volume_animation)
+        self.performance_pad_animation_tunables = (
+            PerformancePadAnimationTunables()
+        )
         self.performance_pad_animations: list[list[Animation[float] | None]] = [
             [None] * 8,
             [None] * 8,
@@ -307,53 +309,71 @@ class TCodeGenerator(PublicComponent):
                         value = evt.value / 16383
                         self.log.info("Set volume to %f", value)
                         self.base_volume_animation.set_value(value)
-                    case "trim":
-                        value = evt.value / 16383
-                        self.log.info("Set radius to %f", value)
-                        self.circle_animation.set_r(value)
-                    case "tempo":
+                    case "cfx":
                         # Values from 500 to 1000, default 700
-                        value = 750 + int(round(evt.value / 8192 * 250))
+                        value = 750 + int(round(evt.value / 8192 * 249))
                         self.log.info(
                             "Set carrier frequency to %d from %d",
                             value,
                             evt.value,
                         )
                         await self.restim.send_tcode_carrier(value)
-                    case "hi":
-                        # Values from 0 to 100, default 70
-                        value = 50 + int(round(evt.value / 8192 * 50))
+                    case "trim":
+                        value = evt.value / 16383.0
+                        self.performance_pad_animation_tunables.depth = value
                         self.log.info(
-                            "Set pulse frequency to %d from %d",
+                            "Set power modulation depth to %.2f from %d",
                             value,
                             evt.value,
                         )
-                        await self.restim.send_tcode_pulse_freq(value)
-                    case "mid":
-                        # Values from 4 to 10, default 7
-                        value = 7 + int(round(evt.value / 8192 * 3))
+                    case "tempo":
+                        value = evt.value / 8192.0
+                        self.performance_pad_animation_tunables.freq_scale = (
+                            value
+                        )
                         self.log.info(
-                            "Set pulse frequency to %d from %d",
+                            "Set power modulation freqency range to %.2f from %d",
                             value,
                             evt.value,
                         )
-                        await self.restim.send_tcode_pulse_width(value)
-                    case "low":
-                        # Values from 0 to 1, default 0.09
-                        value = 0.5 + (evt.value / 8192) / 2
-                        self.log.info(
-                            "Set pulse random to %.2f from %d", value, evt.value
-                        )
-                        await self.restim.send_tcode_pulse_random(value)
-                    case "cfx":
-                        # Values from 2 to 20, default 2
-                        value = 11 + int(round(evt.value / 8192 * 9))
-                        self.log.info(
-                            "Set pulse rise time to %d from %d",
-                            value,
-                            evt.value,
-                        )
-                        await self.restim.send_tcode_pulse_rise_time(value)
+
+                    #     value = evt.value / 16383
+                    #     self.log.info("Set radius to %f", value)
+                    #     self.circle_animation.set_r(value)
+                    # case "hi":
+                    #     # Values from 0 to 100, default 70
+                    #     value = 50 + int(round(evt.value / 8192 * 50))
+                    #     self.log.info(
+                    #         "Set pulse frequency to %d from %d",
+                    #         value,
+                    #         evt.value,
+                    #     )
+                    #     await self.restim.send_tcode_pulse_freq(value)
+                    # case "mid":
+                    #     # Values from 4 to 10, default 7
+                    #     value = 7 + int(round(evt.value / 8192 * 3))
+                    #     self.log.info(
+                    #         "Set pulse frequency to %d from %d",
+                    #         value,
+                    #         evt.value,
+                    #     )
+                    #     await self.restim.send_tcode_pulse_width(value)
+                    # case "low":
+                    #     # Values from 0 to 1, default 0.09
+                    #     value = 0.5 + (evt.value / 8192) / 2
+                    #     self.log.info(
+                    #         "Set pulse random to %.2f from %d", value, evt.value
+                    #     )
+                    #     await self.restim.send_tcode_pulse_random(value)
+                    # case "cfx":
+                    #     # Values from 2 to 20, default 2
+                    #     value = 11 + int(round(evt.value / 8192 * 9))
+                    #     self.log.info(
+                    #         "Set pulse rise time to %d from %d",
+                    #         value,
+                    #         evt.value,
+                    #     )
+                    #     await self.restim.send_tcode_pulse_rise_time(value)
                     case _:
                         self.log.info("unhandled pad %s", evt)
             case AppEventButton():
@@ -400,7 +420,9 @@ class TCodeGenerator(PublicComponent):
                         if animation_cls is None:
                             self.log.info("No animation for %s", evt)
                         else:
-                            animation = animation_cls.for_event(evt)
+                            animation = animation_cls(
+                                params=self.performance_pad_animation_tunables
+                            )
                             self.volume_animator.add_at_next_tick(animation)
                             self.performance_pad_animations[evt.tab][
                                 idx
