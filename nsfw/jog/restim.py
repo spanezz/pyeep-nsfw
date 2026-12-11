@@ -4,7 +4,7 @@ from typing import NamedTuple, override, Unpack
 
 from pyeep.models.animation import Animations, Animation
 from pyeep.nodes.component import ComponentArgs, PublicComponent
-from pyeep.animator import Animator
+from pyeep.animator import Animator, PowerAnimator
 
 from nsfw.restim.restim import Restim
 from nsfw.jog.app_events import (
@@ -33,10 +33,15 @@ class PolarPos(NamedTuple):
 
     @override
     def __add__[T](self, o: T) -> T:
+        # Mixing is currently simulated by keeping the last one.
+        # TODO: adding phi and radius could be used to add things like jitter or
+        # squeezing to an existing animation
         return o
 
 
 class AlphaBetaAnimations(Animations[PolarPos]):
+    """Mix multiple polar coordinate animations."""
+
     def __init__(self) -> None:
         super().__init__(zero=PolarPos(0.0, 0.0))
 
@@ -104,6 +109,20 @@ class CircleAnimation(Animation[PolarPos]):
             self.last_time_ns = time_ns
 
 
+class BaseVolumeAnimation(Animation[float]):
+    """Constant base value for volume."""
+
+    def __init__(self, value: float = 0.0) -> None:
+        self.base = value
+
+    @override
+    def value(self, time_ns: int) -> float | None:
+        return self.base
+
+    def set_value(self, value: float) -> None:
+        self.base = value
+
+
 class TCodeGenerator(PublicComponent):
     def __init__(
         self, *, restim: Restim, **kwargs: Unpack[ComponentArgs]
@@ -111,8 +130,14 @@ class TCodeGenerator(PublicComponent):
         super().__init__(**kwargs)
         self.restim = restim
         self.circle_animation = CircleAnimation()
-        #: Last set volume
-        self.volume: float = 0
+        #: Base volume
+        self.base_volume_animation = BaseVolumeAnimation()
+        #: Polar coordinates animator
+        self.circle_animator = AlphaBetaAnimator("pos", 50000)
+        self.circle_animator.add_at_next_tick(self.circle_animation)
+        #: Volume animator
+        self.volume_animator = PowerAnimator("volume", 50000)
+        self.volume_animator.add_at_next_tick(self.base_volume_animation)
         #: Paused state
         self.pause: bool = False
         #: True when we just entered pause, used to avoid resuming from pause
@@ -125,24 +150,25 @@ class TCodeGenerator(PublicComponent):
     async def init(self) -> None:
         await super().init()
         await self.start_task(self.alpha_beta_task())
+        await self.start_task(self.volume_task())
 
     async def alpha_beta_task(self) -> None:
-        FRAME_NS = 50000
-        animator = AlphaBetaAnimator("pos", FRAME_NS)
-        animator.add_at_next_tick(self.circle_animation)
-        async for val in animator.values():
+        async for val in self.circle_animator.values():
             alpha, beta = val.to_coords()
             await self.restim.send_tcode_alpha_beta(alpha, beta)
+
+    async def volume_task(self) -> None:
+        async for val in self.volume_animator.values():
+            if self.pause:
+                await self.restim.send_tcode_volume(0)
+            else:
+                await self.restim.send_tcode_volume(val)
 
     async def set_pause(self, on: bool) -> None:
         """Set pause state."""
         self.circle_animation.set_pause(on)
         self.pause = on
         self.log.info("Pause state: %s", self.pause)
-        if self.pause:
-            await self.restim.send_tcode_volume(0)
-        else:
-            await self.restim.send_tcode_volume(self.volume)
 
     async def on_pad_event(self, evt: AppEventPad) -> None:
         if evt.pad != "left":
@@ -157,9 +183,7 @@ class TCodeGenerator(PublicComponent):
                     case "volume":
                         value = evt.value / 16383
                         self.log.info("Set volume to %f", value)
-                        self.volume = value
-                        if not self.pause:
-                            await self.restim.send_tcode_volume(value)
+                        self.base_volume_animation.set_value(value)
                     case "trim":
                         value = evt.value / 16383
                         self.log.info("Set radius to %f", value)
