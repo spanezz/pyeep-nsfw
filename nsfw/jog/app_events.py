@@ -48,4 +48,16 @@ class AppEventButton(AppEventPad):
 
     @override
     def __str__(self) -> str:
-        return f"touch:{self.pad}:{self.name}:{self.on}"
+        return f"button:{self.pad}:{self.name}:{self.on}"
+
+
+class AppEventPerformancePad(AppEventPad):
+    def __init__(self, *, pad: str, number: int, shift: int, on: bool) -> None:
+        super().__init__(pad=pad)
+        self.number = number
+        self.shift = shift
+        self.on = on
+
+    @override
+    def __str__(self) -> str:
+        return f"perfpad:{self.pad}:{self.number}:{self.shift}:{self.on}"

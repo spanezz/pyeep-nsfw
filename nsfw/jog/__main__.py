@@ -1,4 +1,5 @@
 import abc
+import logging
 import argparse
 import asyncio
 from typing import override, Unpack
@@ -16,6 +17,7 @@ from nsfw.jog.restim import TCodeGenerator
 from nsfw.jog.app_events import (
     AppEventPad,
     AppEventPadValue,
+    AppEventPerformancePad,
     AppEventButton,
     AppEventJogDial,
     AppEventJogDialTouch,
@@ -127,7 +129,7 @@ class Button(NoteConsumer):
 
     @override
     def on_note(
-        self, channel: int, control: int, on: bool
+        self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
         return [AppEventButton(pad=self.pad, name=self.name, on=on)]
 
@@ -145,9 +147,14 @@ class PerformancePad(NoteConsumer):
 
     @override
     def on_note(
-        self, channel: int, control: int, on: bool
+        self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
-        return [AppEventButton(pad=self.pad, name=self.name, on=on)]
+        shift = (note - (self.number - 1)) >> 4
+        return [
+            AppEventPerformancePad(
+                pad=self.pad, number=self.number, shift=shift, on=on
+            )
+        ]
 
     @override
     def channels(self) -> list[int]:

@@ -1,6 +1,9 @@
+import abc
 import logging
 import math
-from typing import NamedTuple, override, Unpack
+from typing import NamedTuple, override, Unpack, Self, Any
+
+import numpy
 
 from pyeep.models.animation import Animations, Animation
 from pyeep.nodes.component import ComponentArgs, PublicComponent
@@ -9,6 +12,7 @@ from pyeep.animator import Animator, PowerAnimator
 from nsfw.restim.restim import Restim
 from nsfw.jog.app_events import (
     AppEventPad,
+    AppEventPerformancePad,
     AppEventPadValue,
     AppEventJogDial,
     AppEventJogDialTouch,
@@ -86,9 +90,9 @@ class CircleAnimation(Animation[PolarPos]):
     def jog_dial_command(self, name: str, value: int) -> None:
         match name:
             case "side":
-                self.freq += value / 300
+                self.freq += value / 720
             case "top":
-                self.phi += value / 360 * 2 * math.pi
+                self.phi += value / 720 * 2 * math.pi
 
     @override
     def value(self, time_ns: int) -> PolarPos | None:
@@ -123,21 +127,128 @@ class BaseVolumeAnimation(Animation[float]):
         self.base = value
 
 
+class PerformancePadAnimation(Animation[float], abc.ABC):
+    """Animation tied to a performance pad."""
+
+    @classmethod
+    @abc.abstractmethod
+    def for_event(cls, evt: AppEventPerformancePad) -> Self:
+        """Instantiate an animation from a performance pad press."""
+
+    def __init__(self) -> None:
+        self.stop_requested: bool = False
+
+    def stop(self) -> None:
+        self.stop_requested = True
+
+
+class SquareWaveAnimation(PerformancePadAnimation):
+    """Square wave with the given frequency, from -depth to +depth."""
+
+    @override
+    @classmethod
+    def for_event(cls, evt: AppEventPerformancePad) -> Self:
+        if evt.shift >= 4:
+            depth = 0.2
+        else:
+            depth = 0.1
+
+        shift = (evt.shift % 4) + 1
+        match evt.number:
+            case 1:
+                name = "rumble"
+                freq = shift * 5
+            case 2:
+                name = "pulse"
+                freq = shift
+            case 3:
+                name = "long zap"
+                freq = 1 / shift
+            case _:
+                name = "undefined"
+                freq = shift * 3
+
+        return cls(name=name, freq=freq, depth=depth)
+
+    def __init__(self, *, name: str, freq: float, depth: float) -> None:
+        super().__init__()
+        self.name = name
+        self.freq = freq
+        self.depth = depth
+
+    @override
+    def __eq__(self, o: Any) -> bool:
+        if not isinstance(o, self.__class__):
+            return False
+        return self.freq == o.freq and self.depth == o.depth
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.name}:{self.freq}Hz:d{self.depth}"
+
+    @override
+    def value(self, time_ns: int) -> float | None:
+        if self.stop_requested:
+            return None
+        phi = 2 * math.pi * time_ns * self.freq / 1_000_000_000
+        return self.depth * (1 + numpy.sign(math.sin(phi))) / 2
+
+
+PERFORMANCE_PAD_ANIMATIONS: list[type[PerformancePadAnimation] | None] = [
+    SquareWaveAnimation,
+    SquareWaveAnimation,
+    SquareWaveAnimation,
+    None,
+    None,
+    None,
+    None,
+    None,
+]
+
+
+class EstimModulation:
+    """Send parameter change commands to restim."""
+
+    # TODO: also log a trace of them, to be converted to a funscript
+    def __init__(self, restim: Restim) -> None:
+        self.restim = restim
+        self.last_alpha: float | None = None
+        self.last_beta: float | None = None
+        self.last_volume: float | None = None
+
+    async def set_alpha_beta(self, alpha: float, beta: float) -> None:
+        if alpha == self.last_alpha and beta == self.last_beta:
+            return
+        self.last_alpha = alpha
+        self.last_beta = beta
+        await self.restim.send_tcode_alpha_beta(alpha, beta)
+
+    async def set_volume(self, volume: float) -> None:
+        if volume == self.last_volume:
+            return
+        self.last_volume = volume
+        await self.restim.send_tcode_volume(volume)
+
+
 class TCodeGenerator(PublicComponent):
     def __init__(
         self, *, restim: Restim, **kwargs: Unpack[ComponentArgs]
     ) -> None:
         super().__init__(**kwargs)
         self.restim = restim
+        self.modulation = EstimModulation(restim)
         self.circle_animation = CircleAnimation()
         #: Base volume
         self.base_volume_animation = BaseVolumeAnimation()
         #: Polar coordinates animator
-        self.circle_animator = AlphaBetaAnimator("pos", 50000)
+        self.circle_animator = AlphaBetaAnimator("pos", 200000)
         self.circle_animator.add_at_next_tick(self.circle_animation)
         #: Volume animator
         self.volume_animator = PowerAnimator("volume", 50000)
         self.volume_animator.add_at_next_tick(self.base_volume_animation)
+        self.performance_pad_animations: list[Animation[float] | None] = [
+            None
+        ] * 8
         #: Paused state
         self.pause: bool = False
         #: True when we just entered pause, used to avoid resuming from pause
@@ -155,14 +266,14 @@ class TCodeGenerator(PublicComponent):
     async def alpha_beta_task(self) -> None:
         async for val in self.circle_animator.values():
             alpha, beta = val.to_coords()
-            await self.restim.send_tcode_alpha_beta(alpha, beta)
+            await self.modulation.set_alpha_beta(alpha, beta)
 
     async def volume_task(self) -> None:
         async for val in self.volume_animator.values():
             if self.pause:
-                await self.restim.send_tcode_volume(0)
+                await self.modulation.set_volume(0)
             else:
-                await self.restim.send_tcode_volume(val)
+                await self.modulation.set_volume(val)
 
     async def set_pause(self, on: bool) -> None:
         """Set pause state."""
@@ -258,3 +369,28 @@ class TCodeGenerator(PublicComponent):
                             self.log.info("angle restored by cue button")
                     case _:
                         self.log.info("unhandled button %s", evt)
+            case AppEventPerformancePad():
+                if evt.on:
+                    idx = evt.number - 1
+                    animation_cls = PERFORMANCE_PAD_ANIMATIONS[idx]
+                    if animation_cls is None:
+                        self.log.info("No animation for %s", evt)
+                    else:
+                        animation = animation_cls.for_event(evt)
+                        if (
+                            old := self.performance_pad_animations[idx]
+                        ) is not None:
+                            old.stop()
+                            self.performance_pad_animations[idx] = None
+                            if animation != old:
+                                self.volume_animator.add_at_next_tick(animation)
+                                self.performance_pad_animations[idx] = animation
+                                self.log.info(
+                                    "Animation %s replaced %s", animation, old
+                                )
+                            else:
+                                self.log.info("Animation %s stopped", old)
+                        else:
+                            self.volume_animator.add_at_next_tick(animation)
+                            self.performance_pad_animations[idx] = animation
+                            self.log.info("Animation %s started", animation)
