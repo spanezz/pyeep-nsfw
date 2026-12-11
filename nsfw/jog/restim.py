@@ -9,6 +9,7 @@ import numpy
 from pyeep.models.animation import Animations, Animation
 from pyeep.nodes.component import ComponentArgs, PublicComponent
 from pyeep.animator import Animator, PowerAnimator
+from pyeep.midisynth.synth.synth import PhaseAccumulator
 
 from nsfw.restim.restim import Restim
 from nsfw.jog.app_events import (
@@ -19,6 +20,11 @@ from nsfw.jog.app_events import (
     AppEventJogDialTouch,
     AppEventButton,
 )
+
+#: Frame rate of polar animation in Hz
+POLAR_FRAME_RATE = 20
+#: Frame rate of volume animation in Hz
+VOLUME_FRAME_RATE = 500
 
 
 class PolarPos(NamedTuple):
@@ -63,10 +69,9 @@ class CircleAnimation(Animation[PolarPos]):
     """Move along a circle."""
 
     def __init__(self, freq: float = 0.3, r: float = 1.0) -> None:
+        self.pacc = PhaseAccumulator(POLAR_FRAME_RATE)
         #: Frequency in Hz
         self.freq = freq
-        #: Current phase
-        self.phi = 0.0
         #: Circle radius
         self.r = r
         #: Time of the last animation tick, or None at the start
@@ -76,6 +81,10 @@ class CircleAnimation(Animation[PolarPos]):
         #: If True, everything is paused
         self.pause: bool = False
 
+    @property
+    def phi(self) -> float:
+        return self.pacc.phase
+
     def set_hold(self, hold: bool) -> None:
         self.hold = hold
 
@@ -83,7 +92,7 @@ class CircleAnimation(Animation[PolarPos]):
         self.pause = pause
 
     def set_phi(self, phi: float) -> None:
-        self.phi = phi
+        self.pacc.set(phi)
 
     def set_r(self, r: float) -> None:
         self.r = r
@@ -96,23 +105,22 @@ class CircleAnimation(Animation[PolarPos]):
                 else:
                     self.freq += value / 720
             case "top":
-                self.phi += value / 720 * 2 * math.pi
+                self.set_phi(self.phi + value / 720 * 2 * math.pi)
 
     @override
     def value(self, time_ns: int) -> PolarPos | None:
         try:
             if self.last_time_ns is None:
-                return PolarPos(self.phi, self.r)
+                return PolarPos(self.pacc.phase, self.r)
 
             if self.hold or self.pause:
-                return PolarPos(self.phi, self.r)
+                return PolarPos(self.pacc.phase, self.r)
 
             # Time elapsed since the last call, in nanoseconds
             elapsed = time_ns - self.last_time_ns
-            # Compute the angle traveled since the last tick
-            delta_phi = elapsed * 2 * math.pi * self.freq / 1_000_000_000
-            self.phi = (self.phi + delta_phi) % (2 * math.pi)
-            return PolarPos(self.phi, self.r)
+            frames = int(round(elapsed * POLAR_FRAME_RATE / 1_000_000_000))
+            self.pacc.advance(frames, self.freq)
+            return PolarPos(self.pacc.phase, self.r)
         finally:
             self.last_time_ns = time_ns
 
@@ -163,9 +171,11 @@ class SquareWaveAnimation(PerformancePadAnimation):
         freq: Callable[[float], float] = lambda x: x,
     ) -> None:
         super().__init__(params)
+        self.pacc = PhaseAccumulator(VOLUME_FRAME_RATE)
         self.name = name
         #: Modifier function over the base frequency
         self.freq = freq
+        self.last_time_ns: int | None = None
 
     @override
     def __str__(self) -> str:
@@ -175,10 +185,55 @@ class SquareWaveAnimation(PerformancePadAnimation):
     def value(self, time_ns: int) -> float | None:
         if self.stop_requested:
             return None
-        freq = self.freq(self.params.freq_scale)
-        depth = self.params.depth
-        phi = 2 * math.pi * time_ns * freq / 1_000_000_000
-        return depth * (1 + numpy.sign(math.sin(phi))) / 2
+        try:
+            if self.last_time_ns is None:
+                return 0
+            elapsed = time_ns - self.last_time_ns
+            frames = int(round(elapsed * VOLUME_FRAME_RATE / 1_000_000_000))
+            freq = self.freq(self.params.freq_scale)
+            self.pacc.advance(frames, freq)
+            depth = self.params.depth
+            return depth * numpy.sign(math.sin(self.pacc.phase)) / 2
+        finally:
+            self.last_time_ns = time_ns
+
+
+class SineWaveAnimation(PerformancePadAnimation):
+    """Square wave with the given frequency, from -depth to +depth."""
+
+    def __init__(
+        self,
+        *,
+        params: PerformancePadAnimationTunables,
+        name: str,
+        freq: Callable[[float], float] = lambda x: x,
+    ) -> None:
+        super().__init__(params)
+        self.pacc = PhaseAccumulator(VOLUME_FRAME_RATE)
+        self.name = name
+        #: Modifier function over the base frequency
+        self.freq = freq
+        self.last_time_ns: int | None = None
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+    @override
+    def value(self, time_ns: int) -> float | None:
+        if self.stop_requested:
+            return None
+        try:
+            if self.last_time_ns is None:
+                return 0
+            elapsed = time_ns - self.last_time_ns
+            frames = int(round(elapsed * VOLUME_FRAME_RATE / 1_000_000_000))
+            freq = self.freq(self.params.freq_scale)
+            self.pacc.advance(frames, freq)
+            depth = self.params.depth
+            return depth * math.sin(self.pacc.phase) / 2
+        finally:
+            self.last_time_ns = time_ns
 
 
 PERFORMANCE_PAD_ANIMATION_BANKS: list[
@@ -195,13 +250,17 @@ PERFORMANCE_PAD_ANIMATION_BANKS: list[
             name="pulse",
             freq=lambda f: 2 + 3 * (f + 1) / 2,
         ),
-        # TODO: replace with a sine wave
         partial(
             SquareWaveAnimation,
             name="long zap",
             freq=lambda f: 0.1 + (f + 1) / 2,
         ),
-        None,
+        # TODO: replace with a sine wave
+        partial(
+            SineWaveAnimation,
+            name="wave",
+            freq=lambda f: 0.1 + (f + 1) / 2,
+        ),
         None,
         None,
         None,
@@ -250,10 +309,14 @@ class RestimControl(PublicComponent):
         #: Base volume
         self.base_volume_animation = BaseVolumeAnimation()
         #: Polar coordinates animator
-        self.circle_animator = AlphaBetaAnimator("pos", 200000)
+        self.circle_animator = AlphaBetaAnimator(
+            "pos", int(1_000_000_000 / POLAR_FRAME_RATE)
+        )
         self.circle_animator.add_at_next_tick(self.circle_animation)
         #: Volume animator
-        self.volume_animator = PowerAnimator("volume", 50000)
+        self.volume_animator = PowerAnimator(
+            "volume", int(1_000_000_000 / VOLUME_FRAME_RATE)
+        )
         self.volume_animator.add_at_next_tick(self.base_volume_animation)
         self.performance_pad_animation_tunables = (
             PerformancePadAnimationTunables()
@@ -271,6 +334,10 @@ class RestimControl(PublicComponent):
         self.just_paused: bool = False
         #: Saved phi value for cue button
         self.cue_phi: float = 0.0
+
+    def get_last_volume(self) -> float:
+        """Return the last volume value to inform vmeters."""
+        return self.modulation.last_volume
 
     @override
     async def init(self) -> None:
@@ -429,3 +496,5 @@ class RestimControl(PublicComponent):
                                 idx
                             ] = animation
                             self.log.info("Animation %s started", animation)
+                for _, animation in self.volume_animator.animations.animations:
+                    self.log.info("Current animations: %s", animation)

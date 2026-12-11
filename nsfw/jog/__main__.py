@@ -1,8 +1,9 @@
 import abc
+import time as tm
 import logging
 import argparse
 import asyncio
-from typing import override, Unpack
+from typing import override, Unpack, Protocol
 from collections import defaultdict
 
 import jack
@@ -174,10 +175,14 @@ class PerformancePad(NoteConsumer):
         # React only on button press, ignore release
         if not on:
             return []
+        tab = (note - (self.number - 1)) >> 4
         shift = channel != self.base_channel
         self.active[int(shift)] = not self.active[int(shift)]
-        self.deck.flx4.set_led(channel, note, self.active[int(shift)])
-        tab = (note - (self.number - 1)) >> 4
+        # This also works
+        # self.deck.flx4.set_led_old(channel, note, self.active[int(shift)])
+        byte0 = 0x97 + int(shift) + self.deck.idx * 2
+        byte1 = (self.number - 1) + tab * 16
+        self.deck.flx4.set_led((byte0, byte1), self.active[int(shift)])
         return [
             AppEventPerformancePad(
                 deck=self.deck.name,
@@ -206,6 +211,13 @@ class PerformancePad(NoteConsumer):
             base + 96,
             base + 112,
         ]
+
+
+class VmeterSource(Protocol):
+    """Interface for vmeter information sources."""
+
+    def get_last_volume(self) -> float:
+        """Return the last known volume value."""
 
 
 class JogDial(ControlConsumer, NoteConsumer):
@@ -290,10 +302,29 @@ class PerformancePadTabLeds:
         self.deck = deck
         self.current = 27
 
+    # Method that works
     def set_current(self, note: int) -> None:
-        self.flx4.set_led(self.deck, self.current, False)
-        self.flx4.set_led(self.deck, note, True)
-        self.current = note
+        # self.flx4.set_led_old(self.deck, self.current, False)
+        self.flx4.set_led_old(self.deck, note, True)
+
+    # Method that does not work
+    # LEDS_BY_NOTE = {
+    #     27: [(0x90, 0x1B), (0x91, 0x1B)],
+    #     105: [(0x90, 0x69), (0x91, 0x69)],
+    #     30: [(0x90, 0x1E), (0x91, 0x1E)],
+    #     107: [(0x90, 0x6B), (0x91, 0x6B)],
+    #     32: [(0x90, 0x20), (0x91, 0x20)],
+    #     109: [(0x90, 0x6D), (0x91, 0x6D)],
+    #     34: [(0x90, 0x22), (0x91, 0x22)],
+    #     111: [(0x90, 0x6F), (0x91, 0x6F)],
+    # }
+
+    # def set_current(self, note: int) -> None:
+    #     old_led = self.LEDS_BY_NOTE[self.current][self.deck]
+    #     new_led = self.LEDS_BY_NOTE[note][self.deck]
+    #     self.flx4.set_led(old_led, False)
+    #     self.flx4.set_led(new_led, False)
+    #     self.current = note
 
 
 class Deck:
@@ -339,6 +370,10 @@ class Deck:
     def __str__(self) -> str:
         return self.name
 
+    def set_vmeter(self, value: float) -> None:
+        """Set the value of the vmeter."""
+        self.flx4.set_vmeter(self.idx, value)
+
 
 class FLX4(MIDIHandler):
     """Copy messages from JACK to the main event loop."""
@@ -349,11 +384,13 @@ class FLX4(MIDIHandler):
         name: str = "FLX4",
         queue: asyncio.Queue[AppEvent],
         loop: asyncio.AbstractEventLoop,
+        vmeter_source: VmeterSource,
     ) -> None:
         super().__init__(name=name)
         self.command_port: jack.OwnMidiPort | None = None
         self.queue = queue
         self.loop = loop
+        self.vmeter_source = vmeter_source
         #: Mapping of channel numbers to [control number, consumer]
         self.control_consumers: dict[int, dict[int, ControlConsumer]] = (
             defaultdict(dict)
@@ -397,7 +434,7 @@ class FLX4(MIDIHandler):
             for note in consumer.notes():
                 self.note_consumers[channel][note] = consumer
 
-    def set_led(self, channel: int, note: int, on: bool) -> None:
+    def set_led_old(self, channel: int, note: int, on: bool) -> None:
         """Turn off or on a LED."""
         cmd = mido.Message(
             "note_on",
@@ -407,6 +444,21 @@ class FLX4(MIDIHandler):
         )
         assert self.command_port is not None
         self.command_port.write_midi_event(0, cmd.bin())
+
+    def set_led(self, led: tuple[int, int], on: bool) -> None:
+        """Turn off or on a LED."""
+        value = 0x7F if on else 0
+        assert self.command_port is not None
+        logging.info("set led %r", [*led, value])
+        self.command_port.write_midi_event(0, [*led, value])
+
+    def set_vmeter(self, channel: int, value: float) -> None:
+        """Turn off or on a LED."""
+        # As it is, this tends to creash LED input
+        # assert self.command_port is not None
+        # self.command_port.write_midi_event(
+        #     0, [0xB0 + channel, 0x02, int(value * 127)]
+        # )
 
     def process_message(self, msg: mido.Message) -> list[AppEvent] | None:
         """Handle a MIDI message."""
@@ -457,17 +509,54 @@ class FLX4(MIDIHandler):
             )
 
 
+class VmeterMIDIInput(MIDIInput):
+    def __init__(self, *, name: str = "MIDI input") -> None:
+        super().__init__(name=name)
+        self.vmeter_source: VmeterSource | None = None
+        self.vmeter_sink: FLX4 | None = None
+        self.last_vmeter_time: int | None = None
+
+    def update_vmeter(self) -> None:
+        assert self.vmeter_source is not None
+        assert self.vmeter_sink is not None
+
+        # Read last sent volume from RestimControl and send it to vmeter
+        # TODO: control separate decks separately
+        if (last_volume := self.vmeter_source.get_last_volume()) is None:
+            return
+
+        MIN_VMETER_INTERVAL_NS = 0.3 * 1_000_000_000
+
+        now = tm.time_ns()
+        if self.last_vmeter_time is not None and (
+            self.last_vmeter_time + MIN_VMETER_INTERVAL_NS > now
+        ):
+            return
+
+        self.vmeter_sink.deck0.set_vmeter(last_volume)
+        self.vmeter_sink.deck1.set_vmeter(last_volume)
+        self.last_vmeter_time = now
+
+    @override
+    def jack_process(self, frames: int) -> None:
+        super().jack_process(frames)
+
+        if self.vmeter_source is not None and self.vmeter_sink is not None:
+            self.update_vmeter()
+
+
 class Jog(ApplicationAsyncCmdClientApp):
     """DJ Jog console input."""
 
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
-        self.tcode_generator = RestimControl(
-            name="tcode", hub=self, restim=self.restim
+        self.restim_control = RestimControl(
+            name="restim control", hub=self, restim=self.restim
         )
         self.jack = JackClient(self.name, log=self.log)
-        self.midi_input = MIDIInput()
+        self.midi_input = VmeterMIDIInput()
+        self.midi_input.vmeter_source = self.restim_control
         self.jack.add_handler(self.midi_input)
 
     @override
@@ -500,21 +589,24 @@ class Jog(ApplicationAsyncCmdClientApp):
                         "MIDI event %d/%d: %s", idx, len(evt.messages), msg
                     )
             case AppEventPad():
-                await self.tcode_generator.on_pad_event(evt)
+                await self.restim_control.on_pad_event(evt)
             case _:
                 await super().main_process_event(evt)
 
     @override
     async def init(self) -> None:
         flx4 = FLX4(
-            queue=self.main_event_queue, loop=asyncio.get_running_loop()
+            queue=self.main_event_queue,
+            loop=asyncio.get_running_loop(),
+            vmeter_source=self.restim_control,
         )
+        self.midi_input.vmeter_sink = flx4
         self.midi_input.add_handler(flx4)
         await super().init()
         await self.start_task(self.jack.main())
         await self.add_component(self.restim)
         await self.restim.wait_connected()
-        await self.add_component(self.tcode_generator)
+        await self.add_component(self.restim_control)
 
     @override
     async def main_welcome_user(self) -> None:
