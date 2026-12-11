@@ -307,6 +307,9 @@ class PerformancePadTabLeds:
         # self.flx4.set_led_old(self.deck, self.current, False)
         self.flx4.set_led_old(self.deck, note, True)
 
+    def clear(self) -> None:
+        self.flx4.set_led_old(self.deck, self.current, True)
+
     # Method that does not work
     # LEDS_BY_NOTE = {
     #     27: [(0x90, 0x1B), (0x91, 0x1B)],
@@ -369,6 +372,15 @@ class Deck:
     @override
     def __str__(self) -> str:
         return self.name
+
+    def clear_leds(self) -> None:
+        self.tab_leds.clear()
+        for pad in range(1, 9):
+            for tab in range(4):
+                for shift in 0, 1:
+                    byte0 = 0x97 + shift + self.idx * 2
+                    byte1 = (pad - 1) + tab * 16
+                    self.flx4.set_led((byte0, byte1), False)
 
     def set_vmeter(self, value: float) -> None:
         """Set the value of the vmeter."""
@@ -434,6 +446,12 @@ class FLX4(MIDIHandler):
             for note in consumer.notes():
                 self.note_consumers[channel][note] = consumer
 
+    def clear_leds(self) -> None:
+        self.deck0.clear_leds()
+        self.deck1.clear_leds()
+        self.set_vmeter(0, 0)
+        self.set_vmeter(1, 0)
+
     def set_led_old(self, channel: int, note: int, on: bool) -> None:
         """Turn off or on a LED."""
         cmd = mido.Message(
@@ -449,16 +467,17 @@ class FLX4(MIDIHandler):
         """Turn off or on a LED."""
         value = 0x7F if on else 0
         assert self.command_port is not None
-        logging.info("set led %r", [*led, value])
+        # logging.info("set led %r", [*led, value])
         self.command_port.write_midi_event(0, [*led, value])
 
     def set_vmeter(self, channel: int, value: float) -> None:
         """Turn off or on a LED."""
-        # As it is, this tends to creash LED input
-        # assert self.command_port is not None
-        # self.command_port.write_midi_event(
-        #     0, [0xB0 + channel, 0x02, int(value * 127)]
-        # )
+        # This is kept so we can clear the LEDs. Using it to display a vmeter,
+        # at the moment, tends to crash LED input
+        assert self.command_port is not None
+        self.command_port.write_midi_event(
+            0, [0xB0 + channel, 0x02, int(value * 127)]
+        )
 
     def process_message(self, msg: mido.Message) -> list[AppEvent] | None:
         """Handle a MIDI message."""
@@ -509,16 +528,17 @@ class FLX4(MIDIHandler):
             )
 
 
-class VmeterMIDIInput(MIDIInput):
+class FX4MIDIInput(MIDIInput):
     def __init__(self, *, name: str = "MIDI input") -> None:
         super().__init__(name=name)
         self.vmeter_source: VmeterSource | None = None
-        self.vmeter_sink: FLX4 | None = None
+        self.flx4: FLX4 | None = None
         self.last_vmeter_time: int | None = None
+        self.at_start: bool = True
 
     def update_vmeter(self) -> None:
         assert self.vmeter_source is not None
-        assert self.vmeter_sink is not None
+        assert self.flx4 is not None
 
         # Read last sent volume from RestimControl and send it to vmeter
         # TODO: control separate decks separately
@@ -533,16 +553,19 @@ class VmeterMIDIInput(MIDIInput):
         ):
             return
 
-        self.vmeter_sink.deck0.set_vmeter(last_volume)
-        self.vmeter_sink.deck1.set_vmeter(last_volume)
+        self.flx4.deck0.set_vmeter(last_volume)
+        self.flx4.deck1.set_vmeter(last_volume)
         self.last_vmeter_time = now
 
     @override
     def jack_process(self, frames: int) -> None:
         super().jack_process(frames)
+        if self.at_start and self.flx4 is not None:
+            self.flx4.clear_leds()
+            self.at_start = False
 
-        if self.vmeter_source is not None and self.vmeter_sink is not None:
-            self.update_vmeter()
+        # if self.vmeter_source is not None and self.vmeter_sink is not None:
+        #     self.update_vmeter()
 
 
 class Jog(ApplicationAsyncCmdClientApp):
@@ -555,7 +578,7 @@ class Jog(ApplicationAsyncCmdClientApp):
             name="restim control", hub=self, restim=self.restim
         )
         self.jack = JackClient(self.name, log=self.log)
-        self.midi_input = VmeterMIDIInput()
+        self.midi_input = FX4MIDIInput()
         self.midi_input.vmeter_source = self.restim_control
         self.jack.add_handler(self.midi_input)
 
@@ -600,7 +623,7 @@ class Jog(ApplicationAsyncCmdClientApp):
             loop=asyncio.get_running_loop(),
             vmeter_source=self.restim_control,
         )
-        self.midi_input.vmeter_sink = flx4
+        self.midi_input.flx4 = flx4
         self.midi_input.add_handler(flx4)
         await super().init()
         await self.start_task(self.jack.main())
