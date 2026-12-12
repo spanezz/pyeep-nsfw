@@ -142,6 +142,42 @@ class SineWaveAnimation(PerformancePadAnimation):
             self.last_time_ns = time_ns
 
 
+class SawWaveAnimation(PerformancePadAnimation):
+    """Square wave with the given frequency, from -depth to +depth."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        freq: Callable[[float], float] = lambda x: x,
+    ) -> None:
+        super().__init__(name)
+        self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
+        #: Modifier function over the base frequency
+        self.freq = freq
+        self.last_time_ns: int | None = None
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+    @override
+    def value(self, time_ns: int) -> float | None:
+        if self.stop_requested:
+            return None
+        try:
+            if self.last_time_ns is None:
+                return 0
+            elapsed = time_ns - self.last_time_ns
+            frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
+            freq = self.freq(self.freq_scale)
+            self.pacc.advance(frames, freq)
+            depth = self.depth
+            return depth * self.pacc.phase / (2 * math.pi)
+        finally:
+            self.last_time_ns = time_ns
+
+
 PERFORMANCE_PAD_ANIMATION_BANKS: list[
     list[Callable[[], PerformancePadAnimation] | None]
 ] = [
@@ -161,13 +197,16 @@ PERFORMANCE_PAD_ANIMATION_BANKS: list[
             name="long zap",
             freq=lambda f: 0.1 + (f + 1) / 2,
         ),
-        # TODO: replace with a sine wave
         partial(
             SineWaveAnimation,
             name="wave",
             freq=lambda f: 0.1 + (f + 1) / 2,
         ),
-        None,
+        partial(
+            SawWaveAnimation,
+            name="wave",
+            freq=lambda f: 0.1 + (f + 1) / 2,
+        ),
         None,
         None,
         None,
