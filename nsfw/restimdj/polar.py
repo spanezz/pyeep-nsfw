@@ -1,12 +1,11 @@
 import abc
-import logging
 import math
 from functools import partial
-from typing import NamedTuple, override, Callable
+from typing import NamedTuple, override, Any
 
 import numpy
 
-from pyeep.models.animation import Animations, Animation
+from pyeep.models.animation import Animations
 from pyeep.animator import Animator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
@@ -34,11 +33,23 @@ class PolarPos(NamedTuple):
         )
 
     @override
-    def __add__[T](self, o: T) -> T:
-        # Mixing is currently simulated by keeping the last one.
-        # TODO: adding phi and radius could be used to add things like jitter or
-        # squeezing to an existing animation
+    def __add__(self, o: Any) -> "PolarPos":
+        if not isinstance(o, PolarPos):
+            return NotImplemented
         return o
+        # Various other experiments
+        # if self.r == 0.0:
+        #     return o
+        # # From https://math.stackexchange.com/questions/1365622/adding-two-polar-vectors
+        # r = math.sqrt(
+        #     self.r**2 + o.r**2 + 2 * self.r * o.r * math.cos(o.phi - self.phi)
+        # )
+        # phi = self.phi + math.atan2(
+        #     o.r * math.sin(o.phi - self.phi),
+        #     self.r + o.r * (math.cos(o.phi - self.phi)),
+        # )
+        # return PolarPos(phi % 2 * math.pi, numpy.clip(r, 0, 1))
+        # # return PolarPos(self.phi, numpy.clip((self.r + o.r) / 2, 0, 1))
 
 
 class AlphaBetaAnimations(Animations[PolarPos]):
@@ -94,6 +105,29 @@ class AnimationBase(PerformancePadAnimation[PolarPos], abc.ABC):
     def set_r(self, r: float) -> None:
         self.r = r
 
+    @abc.abstractmethod
+    def make_value(self) -> PolarPos:
+        """Return the animation value from the current parameters."""
+
+    @override
+    def value(self, time_ns: int) -> PolarPos | None:
+        if self.stop_requested:
+            return None
+        try:
+            if self.last_time_ns is None:
+                return self.make_value()
+
+            if self.hold or self.pause:
+                return self.make_value()
+
+            # Time elapsed since the last call, in nanoseconds
+            elapsed = time_ns - self.last_time_ns
+            frames = int(round(elapsed * POLAR_FRAME_RATE / 1_000_000_000))
+            self.pacc.advance(frames, self.freq)
+            return self.make_value()
+        finally:
+            self.last_time_ns = time_ns
+
     def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
         match name:
             case "side":
@@ -134,23 +168,54 @@ class CircleAnimation(AnimationBase):
     """Move along a circle."""
 
     @override
+    def make_value(self) -> PolarPos:
+        return PolarPos(self.pacc.phase, self.r)
+
+    @override
     def value(self, time_ns: int) -> PolarPos | None:
         if self.stop_requested:
             return None
         try:
             if self.last_time_ns is None:
-                return PolarPos(self.pacc.phase, self.r)
+                return self.make_value()
 
             if self.hold or self.pause:
-                return PolarPos(self.pacc.phase, self.r)
+                return self.make_value()
 
             # Time elapsed since the last call, in nanoseconds
             elapsed = time_ns - self.last_time_ns
             frames = int(round(elapsed * POLAR_FRAME_RATE / 1_000_000_000))
             self.pacc.advance(frames, self.freq)
-            return PolarPos(self.pacc.phase, self.r)
+            return self.make_value()
         finally:
             self.last_time_ns = time_ns
+
+
+class RadiusAnimation(AnimationBase):
+    """Move back and forth among the radius."""
+
+    def __init__(self, name: str, freq: float = 0.3, r: float = 1.0) -> None:
+        super().__init__(name, freq, r)
+        self.angle: float = math.pi / 2
+
+    @override
+    def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
+        match name:
+            case "side":
+                if shift:
+                    self.angle += value / 720
+                else:
+                    self.freq += value / 720
+                    if self.freq < 0:
+                        self.freq = 0
+                return
+        super().jog_dial_command(name, value, shift)
+
+    @override
+    def make_value(self) -> PolarPos:
+        return PolarPos(
+            self.angle, self.r * (1 + math.sin(self.pacc.phase)) / 2
+        )
 
 
 class PolarAnimations(PadAnimations[PolarPos]):
@@ -159,7 +224,7 @@ class PolarAnimations(PadAnimations[PolarPos]):
     ANIMATION_BANKS = [
         [
             partial(CircleAnimation, name="circle"),
-            None,
+            partial(RadiusAnimation, name="radius"),
             None,
             None,
             None,

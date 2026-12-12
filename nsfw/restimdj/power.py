@@ -84,10 +84,6 @@ class SquareWaveAnimation(AnimationBase):
         self.last_time_ns: int | None = None
 
     @override
-    def __str__(self) -> str:
-        return self.name
-
-    @override
     def value(self, time_ns: int) -> float | None:
         if self.stop_requested:
             return None
@@ -120,10 +116,6 @@ class SineWaveAnimation(AnimationBase):
         self.last_time_ns: int | None = None
 
     @override
-    def __str__(self) -> str:
-        return self.name
-
-    @override
     def value(self, time_ns: int) -> float | None:
         if self.stop_requested:
             return None
@@ -154,10 +146,6 @@ class SawWaveAnimation(AnimationBase):
         #: Modifier function over the base frequency
         self.freq = freq
         self.last_time_ns: int | None = None
-
-    @override
-    def __str__(self) -> str:
-        return self.name
 
     @override
     def value(self, time_ns: int) -> float | None:

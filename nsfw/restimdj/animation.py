@@ -1,6 +1,6 @@
 import logging
 import abc
-from typing import Any, Callable, Generator
+from typing import Any, Callable, Generator, override
 
 from pyeep.models.animation import Animation
 from pyeep.animator import Animator
@@ -21,6 +21,10 @@ class PerformancePadAnimation[T](Animation[T], abc.ABC):
 
     def stop(self) -> None:
         self.stop_requested = True
+
+    @override
+    def __str__(self) -> str:
+        return self.name
 
     @abc.abstractmethod
     async def on_event(self, evt: events.Deck) -> bool:

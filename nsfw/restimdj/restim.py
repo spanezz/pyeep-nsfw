@@ -12,7 +12,7 @@ class Mixer:
         self.session_start = tm.time_ns()
         self.restim = restim
         now = dt.datetime.now(dt.UTC)
-        self.logfile = open(f"{now:%Y%m%d-%H%M%S}.csv", "wt")
+        self.logfile = open(f"{now:%Y%m%d-%H%M%S}-session.csv", "wt")
         self.csvout = csv.writer(self.logfile)
 
     @property
