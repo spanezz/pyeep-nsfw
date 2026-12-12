@@ -32,25 +32,42 @@ class BaseVolumeAnimation(Animation[float]):
         self.base = value
 
 
-class PerformancePadAnimationTunables:
-    """Common tunables for performance pad animations."""
+class PerformancePadAnimation(Animation[float], abc.ABC):
+    """Animation tied to a performance pad."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str) -> None:
+        self.log = logging.getLogger(f"animations.power.{name}")
+        self.name = name
         #: Base frequency scaling (-1 to 1)
         self.freq_scale: float = 0
         #: Base depth (0 to 1)
         self.depth: float = 0.1
-
-
-class PerformancePadAnimation(Animation[float], abc.ABC):
-    """Animation tied to a performance pad."""
-
-    def __init__(self, params: PerformancePadAnimationTunables) -> None:
-        self.params = params
         self.stop_requested: bool = False
 
     def stop(self) -> None:
         self.stop_requested = True
+
+    async def on_event(self, evt: events.Deck) -> bool:
+        match evt:
+            case events.DeckValue():
+                match evt.name:
+                    case "trim":
+                        self.depth = evt.value
+                        self.log.info(
+                            "%s: set power modulation depth to %.2f",
+                            self.name,
+                            evt.value,
+                        )
+                        return True
+                    case "tempo":
+                        self.freq_scale = evt.value
+                        self.log.info(
+                            "%s: set power modulation freqency scale to %.2f",
+                            self.name,
+                            evt.value,
+                        )
+                        return True
+        return False
 
 
 class SquareWaveAnimation(PerformancePadAnimation):
@@ -59,13 +76,11 @@ class SquareWaveAnimation(PerformancePadAnimation):
     def __init__(
         self,
         *,
-        params: PerformancePadAnimationTunables,
         name: str,
         freq: Callable[[float], float] = lambda x: x,
     ) -> None:
-        super().__init__(params)
+        super().__init__(name)
         self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
-        self.name = name
         #: Modifier function over the base frequency
         self.freq = freq
         self.last_time_ns: int | None = None
@@ -83,9 +98,9 @@ class SquareWaveAnimation(PerformancePadAnimation):
                 return 0
             elapsed = time_ns - self.last_time_ns
             frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
-            freq = self.freq(self.params.freq_scale)
+            freq = self.freq(self.freq_scale)
             self.pacc.advance(frames, freq)
-            depth = self.params.depth
+            depth = self.depth
             return depth * numpy.sign(math.sin(self.pacc.phase)) / 2
         finally:
             self.last_time_ns = time_ns
@@ -97,13 +112,11 @@ class SineWaveAnimation(PerformancePadAnimation):
     def __init__(
         self,
         *,
-        params: PerformancePadAnimationTunables,
         name: str,
         freq: Callable[[float], float] = lambda x: x,
     ) -> None:
-        super().__init__(params)
+        super().__init__(name)
         self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
-        self.name = name
         #: Modifier function over the base frequency
         self.freq = freq
         self.last_time_ns: int | None = None
@@ -121,19 +134,16 @@ class SineWaveAnimation(PerformancePadAnimation):
                 return 0
             elapsed = time_ns - self.last_time_ns
             frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
-            freq = self.freq(self.params.freq_scale)
+            freq = self.freq(self.freq_scale)
             self.pacc.advance(frames, freq)
-            depth = self.params.depth
+            depth = self.depth
             return depth * math.sin(self.pacc.phase) / 2
         finally:
             self.last_time_ns = time_ns
 
 
 PERFORMANCE_PAD_ANIMATION_BANKS: list[
-    list[
-        Callable[[PerformancePadAnimationTunables], PerformancePadAnimation]
-        | None
-    ]
+    list[Callable[[], PerformancePadAnimation] | None]
 ] = [
     [
         partial(
@@ -176,8 +186,6 @@ class PowerAnimations:
         self.output = output
         #: Paused state
         self.pause: bool = False
-        #: Current animation, reacting to deck events
-        self.current: Animation[float] | None = None
         #: Active animations, by performance pad tab
         self.active: list[list[Animation[float] | None]] = [
             [None] * 8,
@@ -185,9 +193,8 @@ class PowerAnimations:
             [None] * 8,
             [None] * 8,
         ]
-        self.performance_pad_animation_tunables = (
-            PerformancePadAnimationTunables()
-        )
+        #: Currently selected animations
+        self.selected: set[Animation[float]] = set()
         #: Base volume
         self.base = BaseVolumeAnimation()
         #: Volume animator
@@ -213,28 +220,39 @@ class PowerAnimations:
         The current animation reacts to controls for tuning.
         """
 
-    async def set_active(self, tab: int, pad: int, active: bool) -> None:
+    async def set_animation(
+        self, tab: int, pad: int, active: bool, selected: bool
+    ) -> None:
         """Turn an animation on or off."""
-        if (old := self.active[tab - 1][pad - 1]) is not None:
-            old.stop()
-            self.active[tab - 1][pad - 1] = None
-            self.log.info("Animation %s stopped", old)
-            if self.current == old:
-                self.current = None
+        current = self.active[tab - 1][pad - 1]
 
-        if active:
+        if current and not active:
+            assert isinstance(current, PerformancePadAnimation)
+            current.stop()
+            self.active[tab - 1][pad - 1] = None
+            self.log.info("Animation %s stopped", current)
+        elif active and not current:
             animation_bank = PERFORMANCE_PAD_ANIMATION_BANKS[tab - 1]
             animation_cls = animation_bank[pad - 1]
             if animation_cls is None:
                 self.log.info("No animation for tab %d pad %d", tab, pad)
             else:
-                animation = animation_cls(
-                    params=self.performance_pad_animation_tunables
-                )
-                self.volume_animator.add_at_next_tick(animation)
-                self.active[tab - 1][pad - 1] = animation
-                self.current = animation
-                self.log.info("Animation %s started", animation)
+                current = animation_cls()
+                self.volume_animator.add_at_next_tick(current)
+                self.active[tab - 1][pad - 1] = current
+                self.log.info("Animation %s started", current)
+
+        if current:
+            if selected:
+                self.selected.add(current)
+            else:
+                self.selected.discard(current)
+
+    async def on_animation_event(self, evt: events.Deck) -> bool:
+        handled: bool = False
+        for animation in self.selected:
+            handled = await animation.on_event(evt) or handled
+        return handled
 
     async def on_event(self, evt: events.DJ) -> bool:
         match evt:
@@ -244,31 +262,16 @@ class PowerAnimations:
                         self.log.info("Set volume to %f", evt.value)
                         self.base.set_value(evt.value)
                         return True
-                    case "trim":
-                        self.performance_pad_animation_tunables.depth = (
-                            evt.value
-                        )
-                        self.log.info(
-                            "Set power modulation depth to %.2f", evt.value
-                        )
-                        return True
-                    case "tempo":
-                        self.performance_pad_animation_tunables.freq_scale = (
-                            evt.value
-                        )
-                        self.log.info(
-                            "Set power modulation freqency scale to %.2f",
-                            evt.value,
-                        )
-                        return True
+                    case "trim" | "tempo":
+                        return await self.on_animation_event(evt)
             case events.PerformancePad():
                 self.log.info("performance pad %s", evt)
-                if evt.shift:
-                    self.log.info("set current %s", evt)
-                    await self.set_current(evt.tab, evt.pad, evt.on)
-                else:
-                    await self.set_active(evt.tab, evt.pad, evt.on)
+                await self.set_animation(
+                    evt.tab, evt.pad, evt.active, evt.selected
+                )
                 for _, animation in self.volume_animator.animations.animations:
-                    self.log.info("Current animations: %s", animation)
+                    if isinstance(animation, PerformancePadAnimation):
+                        if not animation.stop_requested:
+                            self.log.info("Active animation: %s", animation)
                 return True
         return False

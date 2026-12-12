@@ -264,13 +264,30 @@ class PerformancePadTab(NoteConsumer):
 
 
 class PerformancePad(NoteConsumer):
-    def __init__(self, deck: "Deck", pad: int, side: int) -> None:
+    def __init__(self, deck: "Deck", tab: int, pad: int) -> None:
         self.deck = deck
-        self.name = f"performance pad {pad}"
-        self.side = side
+        self.name = f"performance pad {tab}:{pad}"
+        self.tab = tab
         self.pad = pad
-        self.base_channel = 7 + self.side * 2
-        self.active = [False, False]
+        self.base_channel = 7 + deck.idx * 2
+        self.note = (self.pad - 1) + (self.tab - 1) * 16
+        # True if the unshifted pad is active
+        self.active: bool = False
+        # True if the shifted pad is also active
+        self.selected: bool = False
+
+    def toggle_active(self) -> None:
+        self.active = not self.active
+        self.set_led(False, self.active)
+        self.selected = self.active
+        self.set_led(True, self.selected)
+
+    def toggle_selected(self) -> bool:
+        if not self.active:
+            return False
+        self.selected = not self.selected
+        self.set_led(True, self.selected)
+        return True
 
     @override
     def on_note(
@@ -279,24 +296,29 @@ class PerformancePad(NoteConsumer):
         # React only on button press, ignore release
         if not on:
             return []
-        padidx = self.pad - 1
-        tabidx = (note - padidx) >> 4
         shift = channel != self.base_channel
-        self.active[int(shift)] = not self.active[int(shift)]
-        # This also works
-        # self.deck.flx4.set_led_old(channel, note, self.active[int(shift)])
-        byte0 = 0x97 + int(shift) + self.deck.idx * 2
-        byte1 = padidx + tabidx * 16
-        self.deck.flx4.set_led((byte0, byte1), self.active[int(shift)])
+        if shift:
+            changed = self.toggle_selected()
+        else:
+            self.toggle_active()
+            changed = True
+        if not changed:
+            return []
         return [
             events.PerformancePad(
                 deck=self.deck.name,
-                tab=tabidx + 1,
+                tab=self.tab,
                 pad=self.pad,
-                shift=shift,
-                on=self.active[int(shift)],
+                active=self.active,
+                selected=self.selected,
             )
         ]
+
+    def set_led(self, shift: bool, on: bool) -> None:
+        # This also works
+        # self.deck.flx4.set_led_old(channel, note, self.active[int(shift)])
+        byte0 = 0x97 + int(shift) + self.deck.idx * 2
+        self.deck.flx4.set_led((byte0, self.note), on)
 
     @override
     def channels(self) -> list[int]:
@@ -305,17 +327,7 @@ class PerformancePad(NoteConsumer):
 
     @override
     def notes(self) -> list[int]:
-        base = self.pad - 1
-        return [
-            base,
-            base + 16,
-            base + 32,
-            base + 48,
-            base + 64,
-            base + 80,
-            base + 96,
-            base + 112,
-        ]
+        return [self.note]
 
 
 class JogDial(ControlConsumer, NoteConsumer):
@@ -410,13 +422,15 @@ class Deck:
         for tabidx in range(4):
             flx4.add_note_consumer(PerformancePadTab(self, tabidx))
             flx4.add_note_consumer(PerformancePadTab(self, tabidx))
+            for padidx in range(8):
+                flx4.add_note_consumer(
+                    PerformancePad(self, tabidx + 1, padidx + 1)
+                )
         flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
         flx4.add_note_consumer(DeckButton(self, "cue", idx, 12))
         flx4.add_note_consumer(DeckButton(self, "shift cue", idx, 72))
         flx4.add_note_consumer(DeckButton(self, "play/pause", idx, 11))
         flx4.add_note_consumer(DeckButton(self, "shift play/pause", idx, 14))
-        for padidx in range(8):
-            flx4.add_note_consumer(PerformancePad(self, padidx + 1, idx))
         flx4.add_control_consumer(CFX(self))
 
     @override

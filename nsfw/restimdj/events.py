@@ -98,15 +98,16 @@ class PerformancePadTabSelected(Deck):
 
 class PerformancePad(Deck):
     def __init__(
-        self, *, deck: str, pad: int, tab: int, shift: bool, on: bool
+        self, *, deck: str, pad: int, tab: int, active: bool, selected: bool
     ) -> None:
         super().__init__(deck=deck)
         self.tab = tab
         self.pad = pad
-        self.shift = shift
-        self.on = on
+        self.active = active
+        self.selected = selected
 
     @override
     def __str__(self) -> str:
-        name = "PERFPAD" if self.shift else "perfpad"
-        return f"{name}:{self.deck}[{self.tab}]:{self.pad}:{self.on}"
+        active = "active" if self.active else "-"
+        selected = "selected" if self.selected else "-"
+        return f"perfpad:{self.deck}[{self.tab}]:{self.pad}:{active}:{selected}"
