@@ -1,38 +1,30 @@
 import abc
 import time as tm
 import logging
-import argparse
 import asyncio
-from typing import override, Unpack, Protocol
+from typing import override, Protocol
 from collections import defaultdict
 
 import jack
 import mido
 
-from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp
-from pyeep.app.base import AppEvent, BaseAppArgs
-from pyeep.midisynth.jack import JackClient, MIDIHandler, MIDIInput
-from pyeep.midisynth.messages import MIDIMessage, MIDIMessages
+from pyeep.app.base import AppEvent
+from pyeep.midisynth.jack import MIDIHandler, MIDIInput
+from pyeep.midisynth.messages import MIDIMessage
 
-from nsfw.restim.restim import Restim
-from nsfw.jog.restim import RestimControl
-from nsfw.jog.app_events import (
-    AppEventPad,
-    AppEventPadValue,
-    AppEventPerformancePad,
-    AppEventButton,
-    AppEventJogDial,
-    AppEventJogDialTouch,
-)
+from . import events
 
 
-class AppEventMIDI(AppEvent):
-    def __init__(self, *, frame_time: int, messages: list[MIDIMessage]) -> None:
-        self.frame_time = frame_time
-        self.messages = messages
+class VmeterSource(Protocol):
+    """Interface for vmeter information sources."""
+
+    def get_last_volume(self) -> float:
+        """Return the last known volume value."""
 
 
 class NoteConsumer(abc.ABC):
+    """Interface for reacting to MIDI note events."""
+
     @abc.abstractmethod
     def on_note(
         self, channel: int, note: int, on: bool
@@ -49,6 +41,8 @@ class NoteConsumer(abc.ABC):
 
 
 class ControlConsumer(abc.ABC):
+    """Interface for reacting to MIDI control change events."""
+
     @abc.abstractmethod
     def on_control(
         self, channel: int, control: int, value: int
@@ -64,23 +58,18 @@ class ControlConsumer(abc.ABC):
         """List controls associated to this consumer."""
 
 
-class Value16(ControlConsumer):
+class Value16(ControlConsumer, abc.ABC):
     def __init__(
         self,
-        deck: "Deck",
         name: str,
         channel: int,
         control: int,
-        ref: int | None = None,
+        # ref: int | None = None,
     ) -> None:
-        self.deck = deck
         self.name = name
         self.channel = channel
         self.control = control
-        self.value = 0
         self.hi = 0
-        #: Reference 0 value for negative ranges
-        self.ref = ref
 
     @override
     def on_control(
@@ -90,20 +79,13 @@ class Value16(ControlConsumer):
             self.hi = value
             return []
         elif control == self.control + 32:
-            abs_value = self.hi * 128 + value
-            if self.ref is None:
-                self.value = abs_value
-            elif self.ref < 0:
-                self.value = -self.ref - abs_value
-            else:
-                self.value = abs_value - self.ref
-            return [
-                AppEventPadValue(
-                    deck=self.deck.name, name=self.name, value=self.value
-                )
-            ]
+            return [self.make_event(self.hi * 128 + value)]
         else:
             return None
+
+    @abc.abstractmethod
+    def make_event(self, raw: int) -> events.DJ:
+        """Create the event from the full 16bit pot value."""
 
     @override
     def channels(self) -> list[int]:
@@ -114,7 +96,72 @@ class Value16(ControlConsumer):
         return [self.control, self.control + 32]
 
 
-class Button(NoteConsumer):
+class Tempo(Value16):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__("tempo", deck.idx, 0)
+        self.deck = deck
+
+    @override
+    def make_event(self, raw: int) -> events.DJ:
+        value = (8192 - raw) / 8192.0
+        return events.DeckValueRelative(
+            deck=self.deck.name, name=self.name, value=value
+        )
+
+
+class Trim(Value16):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__("trim", deck.idx, 4)
+        self.deck = deck
+
+    @override
+    def make_event(self, raw: int) -> events.DJ:
+        value = raw / 16384.0
+        return events.DeckValueAbsolute(
+            deck=self.deck.name, name=self.name, value=value
+        )
+
+
+class Volume(Value16):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__("volume", deck.idx, 19)
+        self.deck = deck
+
+    @override
+    def make_event(self, raw: int) -> events.DJ:
+        value = raw / 16384.0
+        return events.DeckValueAbsolute(
+            deck=self.deck.name, name=self.name, value=value
+        )
+
+
+class PitchPot(Value16):
+    def __init__(self, deck: "Deck", name: str, control: int) -> None:
+        super().__init__(name, deck.idx, control)
+        self.deck = deck
+
+    @override
+    def make_event(self, raw: int) -> events.DJ:
+        value = (raw - 8192) / 8192.0
+        return events.DeckValueRelative(
+            deck=self.deck.name, name=self.name, value=value
+        )
+
+
+class CFX(Value16):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__("cfx", 6, 23 + deck.idx)
+        self.deck = deck
+
+    @override
+    def make_event(self, raw: int) -> events.DJ:
+        value = (raw - 8192) / 8192.0
+        return events.DeckValueRelative(
+            deck=self.deck.name, name=self.name, value=value
+        )
+
+
+class DeckButton(NoteConsumer):
     def __init__(
         self,
         deck: "Deck",
@@ -140,31 +187,88 @@ class Button(NoteConsumer):
         self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
         self.event(on)
-        return [AppEventButton(deck=self.deck.name, name=self.name, on=on)]
+        return [events.DeckButton(deck=self.deck.name, name=self.name, on=on)]
 
     @override
     def notes(self) -> list[int]:
         return [self.note]
 
 
-class PerformancePadTab(Button):
-    @override
-    def event(self, on: bool) -> None:
-        self.deck.tab_leds.set_current(self.note)
-
-
-class ShiftButton(Button):
+class ShiftButton(DeckButton):
     @override
     def event(self, on: bool) -> None:
         self.deck.shift = on
 
 
-class PerformancePad(NoteConsumer):
-    def __init__(self, deck: "Deck", number: int, side: int) -> None:
+class PerformancePadTab(NoteConsumer):
+    # MIDI notes by tab number (normal and shifted)
+    MIDI_NOTES = (
+        (27, 105),
+        (30, 107),
+        (32, 109),
+        (34, 111),
+    )
+    # Tab names by tab number (normal and shifted)
+    TAB_NAMES = (
+        ("hot cue", "keyboard"),
+        ("pad fx1", "pad fx2"),
+        ("pad fx1", "pad fx2"),
+        ("beat jump", "beat loop"),
+        ("sampler", "key shift"),
+    )
+
+    def __init__(
+        self,
+        deck: "Deck",
+        idx: int,
+    ) -> None:
         self.deck = deck
-        self.name = f"performance pad {number}"
+        self.idx = idx
+        self.channel = deck.idx
+        self.note, self.note_shifted = self.MIDI_NOTES[idx]
+
+    @override
+    def channels(self) -> list[int]:
+        return [self.channel]
+
+    @override
+    def notes(self) -> list[int]:
+        return [self.note, self.note_shifted]
+
+    @override
+    def on_note(
+        self, channel: int, note: int, on: bool
+    ) -> list[AppEvent] | None:
+        # Only trigger on press
+        if not on:
+            return []
+
+        # Get the tab number from the note
+        if note == self.note:
+            tab = self.idx + 1
+            name = self.TAB_NAMES[self.idx][0]
+        elif note == self.note_shifted:
+            tab = self.idx + 5
+            name = self.TAB_NAMES[self.idx][1]
+        else:
+            return None
+
+        # Turn on the shift led. The console will turn the previous one off
+        self.deck.set_active_performance_pad(tab)
+
+        return [
+            events.PerformancePadTabSelected(
+                deck=self.deck.name, name=name, tab=tab
+            )
+        ]
+
+
+class PerformancePad(NoteConsumer):
+    def __init__(self, deck: "Deck", pad: int, side: int) -> None:
+        self.deck = deck
+        self.name = f"performance pad {pad}"
         self.side = side
-        self.number = number
+        self.pad = pad
         self.base_channel = 7 + self.side * 2
         self.active = [False, False]
 
@@ -175,19 +279,20 @@ class PerformancePad(NoteConsumer):
         # React only on button press, ignore release
         if not on:
             return []
-        tab = (note - (self.number - 1)) >> 4
+        padidx = self.pad - 1
+        tabidx = (note - padidx) >> 4
         shift = channel != self.base_channel
         self.active[int(shift)] = not self.active[int(shift)]
         # This also works
         # self.deck.flx4.set_led_old(channel, note, self.active[int(shift)])
         byte0 = 0x97 + int(shift) + self.deck.idx * 2
-        byte1 = (self.number - 1) + tab * 16
+        byte1 = padidx + tabidx * 16
         self.deck.flx4.set_led((byte0, byte1), self.active[int(shift)])
         return [
-            AppEventPerformancePad(
+            events.PerformancePad(
                 deck=self.deck.name,
-                number=self.number,
-                tab=tab,
+                tab=tabidx + 1,
+                pad=self.pad,
                 shift=shift,
                 on=self.active[int(shift)],
             )
@@ -200,7 +305,7 @@ class PerformancePad(NoteConsumer):
 
     @override
     def notes(self) -> list[int]:
-        base = self.number - 1
+        base = self.pad - 1
         return [
             base,
             base + 16,
@@ -211,13 +316,6 @@ class PerformancePad(NoteConsumer):
             base + 96,
             base + 112,
         ]
-
-
-class VmeterSource(Protocol):
-    """Interface for vmeter information sources."""
-
-    def get_last_volume(self) -> float:
-        """Return the last known volume value."""
 
 
 class JogDial(ControlConsumer, NoteConsumer):
@@ -234,7 +332,7 @@ class JogDial(ControlConsumer, NoteConsumer):
         match control:
             case 33:
                 return [
-                    AppEventJogDial(
+                    events.JogDial(
                         deck=self.deck.name,
                         name="side",
                         value=self.delta(value),
@@ -243,7 +341,7 @@ class JogDial(ControlConsumer, NoteConsumer):
                 ]
             case 34 | 41:
                 return [
-                    AppEventJogDial(
+                    events.JogDial(
                         deck=self.deck.name,
                         name="top",
                         value=self.delta(value),
@@ -268,14 +366,14 @@ class JogDial(ControlConsumer, NoteConsumer):
             case 54:
                 self.held = on
                 return [
-                    AppEventJogDialTouch(
+                    events.JogDialTouch(
                         deck=self.deck.name, touch=on, shift=False
                     )
                 ]
             case 103:
                 self.held = on
                 return [
-                    AppEventJogDialTouch(
+                    events.JogDialTouch(
                         deck=self.deck.name, touch=on, shift=True
                     )
                 ]
@@ -294,87 +392,71 @@ class JogDial(ControlConsumer, NoteConsumer):
             return 0
 
 
-class PerformancePadTabLeds:
-    """Control performance pad tab LEDs."""
-
-    def __init__(self, flx4: "FLX4", deck: int) -> None:
-        self.flx4 = flx4
-        self.deck = deck
-        self.current = 27
-
-    # Method that works
-    def set_current(self, note: int) -> None:
-        # self.flx4.set_led_old(self.deck, self.current, False)
-        self.flx4.set_led_old(self.deck, note, True)
-
-    def clear(self) -> None:
-        self.flx4.set_led_old(self.deck, self.current, True)
-
-    # Method that does not work
-    # LEDS_BY_NOTE = {
-    #     27: [(0x90, 0x1B), (0x91, 0x1B)],
-    #     105: [(0x90, 0x69), (0x91, 0x69)],
-    #     30: [(0x90, 0x1E), (0x91, 0x1E)],
-    #     107: [(0x90, 0x6B), (0x91, 0x6B)],
-    #     32: [(0x90, 0x20), (0x91, 0x20)],
-    #     109: [(0x90, 0x6D), (0x91, 0x6D)],
-    #     34: [(0x90, 0x22), (0x91, 0x22)],
-    #     111: [(0x90, 0x6F), (0x91, 0x6F)],
-    # }
-
-    # def set_current(self, note: int) -> None:
-    #     old_led = self.LEDS_BY_NOTE[self.current][self.deck]
-    #     new_led = self.LEDS_BY_NOTE[note][self.deck]
-    #     self.flx4.set_led(old_led, False)
-    #     self.flx4.set_led(new_led, False)
-    #     self.current = note
-
-
 class Deck:
     def __init__(self, flx4: "FLX4", name: str, idx: int) -> None:
         self.flx4 = flx4
         self.name = name
         self.idx = idx
         self.jog_dial = JogDial(self, idx)
-        self.tab_leds = PerformancePadTabLeds(flx4, idx)
         self.shift: bool = False
         flx4.add_control_consumer(self.jog_dial)
         flx4.add_note_consumer(self.jog_dial)
-        flx4.add_control_consumer(Value16(self, "tempo", idx, 0, -8192))
-        flx4.add_control_consumer(Value16(self, "volume", idx, 19))
-        flx4.add_control_consumer(Value16(self, "trim", idx, 4))
-        flx4.add_control_consumer(Value16(self, "hi", idx, 7, 8192))
-        flx4.add_control_consumer(Value16(self, "mid", idx, 11, 8192))
-        flx4.add_control_consumer(Value16(self, "low", idx, 15, 8192))
-        flx4.add_note_consumer(PerformancePadTab(self, "hot cue", idx, 27))
-        flx4.add_note_consumer(PerformancePadTab(self, "keyboard", idx, 105))
-        flx4.add_note_consumer(PerformancePadTab(self, "pad fx1", idx, 30))
-        flx4.add_note_consumer(PerformancePadTab(self, "pad fx2", idx, 107))
-        flx4.add_note_consumer(PerformancePadTab(self, "beat jump", idx, 32))
-        flx4.add_note_consumer(PerformancePadTab(self, "beat loop", idx, 109))
-        flx4.add_note_consumer(PerformancePadTab(self, "sampler", idx, 34))
-        flx4.add_note_consumer(PerformancePadTab(self, "key shift", idx, 111))
+        flx4.add_control_consumer(Tempo(self))
+        flx4.add_control_consumer(Volume(self))
+        flx4.add_control_consumer(Trim(self))
+        flx4.add_control_consumer(PitchPot(self, "hi", 7))
+        flx4.add_control_consumer(PitchPot(self, "mid", 11))
+        flx4.add_control_consumer(PitchPot(self, "low", 15))
+        for tabidx in range(4):
+            flx4.add_note_consumer(PerformancePadTab(self, tabidx))
+            flx4.add_note_consumer(PerformancePadTab(self, tabidx))
         flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
-        flx4.add_note_consumer(Button(self, "cue", idx, 12))
-        flx4.add_note_consumer(Button(self, "shift cue", idx, 72))
-        flx4.add_note_consumer(Button(self, "play/pause", idx, 11))
-        flx4.add_note_consumer(Button(self, "shift play/pause", idx, 14))
-        flx4.add_note_consumer(PerformancePad(self, 1, idx))
-        flx4.add_note_consumer(PerformancePad(self, 2, idx))
-        flx4.add_note_consumer(PerformancePad(self, 3, idx))
-        flx4.add_note_consumer(PerformancePad(self, 4, idx))
-        flx4.add_note_consumer(PerformancePad(self, 5, idx))
-        flx4.add_note_consumer(PerformancePad(self, 6, idx))
-        flx4.add_note_consumer(PerformancePad(self, 7, idx))
-        flx4.add_note_consumer(PerformancePad(self, 8, idx))
-        flx4.add_control_consumer(Value16(self, "cfx", 6, 23 + idx, 8192))
+        flx4.add_note_consumer(DeckButton(self, "cue", idx, 12))
+        flx4.add_note_consumer(DeckButton(self, "shift cue", idx, 72))
+        flx4.add_note_consumer(DeckButton(self, "play/pause", idx, 11))
+        flx4.add_note_consumer(DeckButton(self, "shift play/pause", idx, 14))
+        for padidx in range(8):
+            flx4.add_note_consumer(PerformancePad(self, padidx + 1, idx))
+        flx4.add_control_consumer(CFX(self))
 
     @override
     def __str__(self) -> str:
         return self.name
 
+    def set_active_performance_pad(self, tab: int) -> None:
+        """
+        Set the active performance pad tab in the console.
+
+        :param tab: tab number (1 to 8)
+        """
+        # Method that works
+        if tab >= 5:
+            note = PerformancePadTab.MIDI_NOTES[tab - 5][1]
+        else:
+            note = PerformancePadTab.MIDI_NOTES[tab - 1][0]
+        self.flx4.set_led_old(self.idx, note, True)
+
+        # Method that I couldn't make work
+        # LEDS_BY_NOTE = {
+        #     27: [(0x90, 0x1B), (0x91, 0x1B)],
+        #     105: [(0x90, 0x69), (0x91, 0x69)],
+        #     30: [(0x90, 0x1E), (0x91, 0x1E)],
+        #     107: [(0x90, 0x6B), (0x91, 0x6B)],
+        #     32: [(0x90, 0x20), (0x91, 0x20)],
+        #     109: [(0x90, 0x6D), (0x91, 0x6D)],
+        #     34: [(0x90, 0x22), (0x91, 0x22)],
+        #     111: [(0x90, 0x6F), (0x91, 0x6F)],
+        # }
+
+        # def set_current(self, note: int) -> None:
+        #     old_led = self.LEDS_BY_NOTE[self.current][self.deck]
+        #     new_led = self.LEDS_BY_NOTE[note][self.deck]
+        #     self.flx4.set_led(old_led, False)
+        #     self.flx4.set_led(new_led, False)
+        #     self.current = note
+
     def clear_leds(self) -> None:
-        self.tab_leds.clear()
+        self.set_active_performance_pad(1)
         for pad in range(1, 9):
             for tab in range(4):
                 for shift in 0, 1:
@@ -510,15 +592,17 @@ class FLX4(MIDIHandler):
         new_events: list[AppEvent] = []
         for message in messages:
             msg = mido.Message.from_bytes(message.message)
-            if (events := self.process_message(msg)) is not None:
-                new_events.extend(events)
+            if (evts := self.process_message(msg)) is not None:
+                new_events.extend(evts)
             else:
                 unprocessed.append(message)
 
         if unprocessed:
             frame_time = self.midi_input.jack_client.last_frame_time
             new_events.append(
-                AppEventMIDI(frame_time=frame_time, messages=unprocessed)
+                events.UnhandledMIDI(
+                    frame_time=frame_time, messages=unprocessed
+                )
             )
 
         if new_events:
@@ -528,7 +612,7 @@ class FLX4(MIDIHandler):
             )
 
 
-class FX4MIDIInput(MIDIInput):
+class FLX4MIDIInput(MIDIInput):
     def __init__(self, *, name: str = "MIDI input") -> None:
         super().__init__(name=name)
         self.vmeter_source: VmeterSource | None = None
@@ -566,75 +650,3 @@ class FX4MIDIInput(MIDIInput):
 
         # if self.vmeter_source is not None and self.vmeter_sink is not None:
         #     self.update_vmeter()
-
-
-class Jog(ApplicationAsyncCmdClientApp):
-    """DJ Jog console input."""
-
-    def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
-        super().__init__(**kwargs)
-        self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
-        self.restim_control = RestimControl(
-            name="restim control", hub=self, restim=self.restim
-        )
-        self.jack = JackClient(self.name, log=self.log)
-        self.midi_input = FX4MIDIInput()
-        self.midi_input.vmeter_source = self.restim_control
-        self.jack.add_handler(self.midi_input)
-
-    @override
-    @classmethod
-    def argparser(
-        cls, description: str | None = None
-    ) -> argparse.ArgumentParser:
-        parser = super().argparser(description)
-        parser.add_argument(
-            "--ws",
-            type=str,
-            default="ws://[::1]:12346/tcode",
-            help="Restim t-code websocket URL to connect to",
-        )
-        return parser
-
-    @override
-    async def main_process_event(self, evt: AppEvent) -> None:
-        match evt:
-            case AppEventMIDI():
-                await self.send_event(
-                    MIDIMessages(
-                        frame_time=evt.frame_time,
-                        sample_rate=self.jack.samplerate,
-                        messages=evt.messages,
-                    )
-                )
-                for idx, msg in enumerate(evt.messages, start=1):
-                    self.log.info(
-                        "MIDI event %d/%d: %s", idx, len(evt.messages), msg
-                    )
-            case AppEventPad():
-                await self.restim_control.on_pad_event(evt)
-            case _:
-                await super().main_process_event(evt)
-
-    @override
-    async def init(self) -> None:
-        flx4 = FLX4(
-            queue=self.main_event_queue,
-            loop=asyncio.get_running_loop(),
-            vmeter_source=self.restim_control,
-        )
-        self.midi_input.flx4 = flx4
-        self.midi_input.add_handler(flx4)
-        await super().init()
-        await self.start_task(self.jack.main())
-        await self.add_component(self.restim)
-        await self.restim.wait_connected()
-        await self.add_component(self.restim_control)
-
-    @override
-    async def main_welcome_user(self) -> None:
-        await super().main_welcome_user()
-
-
-if __name__ == "__main__":
-    Jog.run()
