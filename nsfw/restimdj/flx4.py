@@ -9,7 +9,7 @@ import jack
 import mido
 
 from pyeep.app.base import AppEvent
-from pyeep.midisynth.jack import MIDIHandler, MIDIInput
+from pyeep.midisynth.jack import MIDIHandler, MIDIInput, JackClient
 from pyeep.midisynth.messages import MIDIMessage
 
 from . import events
@@ -486,6 +486,8 @@ class Deck:
 class FLX4(MIDIHandler):
     """Copy messages from JACK to the main event loop."""
 
+    midi_input: "FLX4MIDIInput"
+
     def __init__(
         self,
         *,
@@ -495,7 +497,6 @@ class FLX4(MIDIHandler):
         vmeter_source: VmeterSource,
     ) -> None:
         super().__init__(name=name)
-        self.command_port: jack.OwnMidiPort | None = None
         self.queue = queue
         self.loop = loop
         self.vmeter_source = vmeter_source
@@ -513,24 +514,7 @@ class FLX4(MIDIHandler):
     @override
     def register(self, midi_input: "MIDIInput") -> None:
         super().register(midi_input)
-        PORT_NAME = "DDJ-FLX4 MIDI 1 (playback)"
-        command_port = midi_input.jack_client.midi_outports.register(
-            "FLX4 commands"
-        )
-        assert isinstance(command_port, jack.OwnMidiPort)
-        self.command_port = command_port
-        flx4_input_port: jack.MidiPort | None = None
-        for port in midi_input.jack_client.get_ports(
-            is_midi=True, is_output=False
-        ):
-            if port.shortname == PORT_NAME:
-                assert isinstance(port, jack.MidiPort)
-                flx4_input_port = port
-                break
-        if flx4_input_port is None:
-            logging.error("MIDI command port %r not found", PORT_NAME)
-        else:
-            midi_input.jack_client.connect(self.command_port, flx4_input_port)
+        assert isinstance(midi_input, FLX4MIDIInput)
 
     def add_control_consumer(self, consumer: ControlConsumer) -> None:
         for channel in consumer.channels():
@@ -556,22 +540,20 @@ class FLX4(MIDIHandler):
             note=note,
             velocity=0x7F if on else 0,
         )
-        assert self.command_port is not None
-        self.command_port.write_midi_event(0, cmd.bin())
+        assert self.midi_input.command_port is not None
+        self.midi_input.command_port.write_midi_event(0, cmd.bin())
 
     def set_led(self, led: tuple[int, int], on: bool) -> None:
         """Turn off or on a LED."""
         value = 0x7F if on else 0
-        assert self.command_port is not None
+        assert self.midi_input.command_port is not None
         # logging.info("set led %r", [*led, value])
-        self.command_port.write_midi_event(0, [*led, value])
+        self.midi_input.command_port.write_midi_event(0, [*led, value])
 
     def set_vmeter(self, channel: int, value: float) -> None:
         """Turn off or on a LED."""
-        # This is kept so we can clear the LEDs. Using it to display a vmeter,
-        # at the moment, tends to crash LED input
-        assert self.command_port is not None
-        self.command_port.write_midi_event(
+        assert self.midi_input.command_port is not None
+        self.midi_input.command_port.write_midi_event(
             0, [0xB0 + channel, 0x02, int(value * 127)]
         )
 
@@ -629,10 +611,33 @@ class FLX4(MIDIHandler):
 class FLX4MIDIInput(MIDIInput):
     def __init__(self, *, name: str = "MIDI input") -> None:
         super().__init__(name=name)
+        self.command_port: jack.OwnMidiPort | None = None
         self.vmeter_source: VmeterSource | None = None
         self.flx4: FLX4 | None = None
-        self.last_vmeter_time: int | None = None
         self.at_start: bool = True
+
+    def create_command_port(self) -> None:
+        """Create the command port and connect it to the FLX4."""
+        command_port = self.jack_client.midi_outports.register("FLX4 commands")
+        assert isinstance(command_port, jack.OwnMidiPort)
+        self.command_port = command_port
+
+        PORT_NAME = "DDJ-FLX4 MIDI 1 (playback)"
+        flx4_input_port: jack.MidiPort | None = None
+        for port in self.jack_client.get_ports(is_midi=True, is_output=False):
+            if port.shortname == PORT_NAME:
+                assert isinstance(port, jack.MidiPort)
+                flx4_input_port = port
+                break
+        if flx4_input_port is None:
+            logging.error("MIDI command port %r not found", PORT_NAME)
+        else:
+            self.jack_client.connect(self.command_port, flx4_input_port)
+
+    @override
+    def register(self, client: "JackClient") -> None:
+        super().register(client)
+        self.create_command_port()
 
     def update_vmeter(self) -> None:
         assert self.vmeter_source is not None
@@ -643,24 +648,19 @@ class FLX4MIDIInput(MIDIInput):
         if (last_volume := self.vmeter_source.get_last_volume()) is None:
             return
 
-        MIN_VMETER_INTERVAL_NS = 0.3 * 1_000_000_000
-
-        now = tm.time_ns()
-        if self.last_vmeter_time is not None and (
-            self.last_vmeter_time + MIN_VMETER_INTERVAL_NS > now
-        ):
-            return
-
         self.flx4.deck0.set_vmeter(last_volume)
         self.flx4.deck1.set_vmeter(last_volume)
-        self.last_vmeter_time = now
 
     @override
     def jack_process(self, frames: int) -> None:
+        if self.command_port is not None:
+            self.command_port.clear_buffer()
+
         super().jack_process(frames)
+
         if self.at_start and self.flx4 is not None:
             self.flx4.clear_leds()
             self.at_start = False
 
-        # if self.vmeter_source is not None and self.vmeter_sink is not None:
-        #     self.update_vmeter()
+        if self.vmeter_source is not None and self.flx4 is not None:
+            self.update_vmeter()
