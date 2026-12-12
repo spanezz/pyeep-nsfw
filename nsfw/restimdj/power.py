@@ -238,6 +238,4 @@ class PowerAnimations(PadAnimations[float]):
                         self.log.info("Set volume to %f", evt.value)
                         self.base.set_value(evt.value)
                         return True
-                    case "trim" | "tempo":
-                        return await self.on_animation_event(evt)
         return False

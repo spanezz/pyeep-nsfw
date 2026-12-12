@@ -36,6 +36,8 @@ class RestimControl(PublicComponent):
     @override
     async def init(self) -> None:
         await super().init()
+        await self.polar_animations.init()
+        await self.power_animations.init()
         await self.start_task(self.polar_animations.animation_task())
         await self.start_task(self.power_animations.animation_task())
 

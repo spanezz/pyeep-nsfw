@@ -45,6 +45,11 @@ class PadAnimations[T](abc.ABC):
         self.selected: set[PerformancePadAnimation[T]] = set()
         #: Pad tabs that we handle
         self.my_tabs: set[int] = set()
+        #: True if we receive animation tune events
+        self.active_tune_events: bool = False
+
+    async def init(self) -> None:
+        self.active_tune_events = 1 in self.my_tabs
 
     @abc.abstractmethod
     async def set_pause(self, on: bool) -> None:
@@ -91,6 +96,9 @@ class PadAnimations[T](abc.ABC):
 
     async def on_event(self, evt: events.Deck) -> bool:
         match evt:
+            case events.PerformancePadTabSelected():
+                self.active_tune_events = evt.tab in self.my_tabs
+                return True
             case events.PerformancePad():
                 if evt.tab not in self.my_tabs:
                     return False
@@ -102,4 +110,11 @@ class PadAnimations[T](abc.ABC):
                         if not animation.stop_requested:
                             self.log.info("Active animation: %s", animation)
                 return True
+            case events.DeckValue():
+                match evt.name:
+                    case "trim" | "tempo":
+                        if self.active_tune_events:
+                            return await self.on_animation_event(evt)
+                        else:
+                            return True
         return False
