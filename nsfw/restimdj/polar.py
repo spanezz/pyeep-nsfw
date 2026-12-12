@@ -161,6 +161,16 @@ class AnimationBase(PerformancePadAnimation[PolarPos], abc.ABC):
                             self.set_phi(self.cue_phi)
                             self.log.info("angle restored by cue button")
                         return True
+            case events.DeckValue():
+                match evt.name:
+                    case "trim":
+                        self.r = evt.value
+                        self.log.info(
+                            "%s: set radius to %.2f",
+                            self.name,
+                            evt.value,
+                        )
+                        return True
         return False
 
 
