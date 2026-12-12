@@ -78,6 +78,7 @@ class Jog(ApplicationAsyncCmdClientApp):
         await self.start_task(self.jack.main())
         await self.add_component(self.restim)
         await self.restim.wait_connected()
+        await self.mixer.start()
         await self.add_component(self.restim_control)
 
     @override

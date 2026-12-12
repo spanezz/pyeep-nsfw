@@ -20,6 +20,10 @@ class Mixer:
         """Return the number of nanoseconds since the session start."""
         return tm.time_ns() - self.session_start
 
+    async def start(self) -> None:
+        await self.set_alpha_beta(0.5, 0.5)
+        await self.set_volume(0)
+
     async def set_alpha_beta(self, alpha: float, beta: float) -> None:
         ts = self.timestamp
         await self.restim.send_tcode_alpha_beta(alpha, beta)
@@ -35,7 +39,8 @@ class Mixer:
 class DeckOutput:
     """Manage the output of a deck control."""
 
-    def __init__(self, mixer: Mixer) -> None:
+    def __init__(self, mixer: Mixer, name: str) -> None:
+        self.name = name
         self.mixer = mixer
         self.last_alpha: float | None = None
         self.last_beta: float | None = None
