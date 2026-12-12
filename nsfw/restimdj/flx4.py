@@ -471,11 +471,11 @@ class Deck:
 
     def clear_leds(self) -> None:
         self.set_active_performance_pad(1)
-        for pad in range(1, 9):
-            for tab in range(4):
+        for tabidx in range(4):
+            for padidx in range(8):
                 for shift in 0, 1:
                     byte0 = 0x97 + shift + self.idx * 2
-                    byte1 = (pad - 1) + tab * 16
+                    byte1 = padidx + tabidx * 16
                     self.flx4.set_led((byte0, byte1), False)
 
     def set_vmeter(self, value: float) -> None:

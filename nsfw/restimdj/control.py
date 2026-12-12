@@ -18,16 +18,16 @@ class RestimControl(PublicComponent):
         self.mixer = mixer
         # TODO: remove, and go through mixer for everything
         self.restim = mixer.restim
-        self.output = DeckOutput(self.mixer)
+        self.output = DeckOutput(self.mixer, "left")
         #: Paused state
         self.pause: bool = False
         #: True when we just entered pause, used to avoid resuming from pause
         #: when the play/pause button is depressed
         self.just_paused: bool = False
         #: Polar animations
-        self.polar_animations = PolarAnimations(self.output, log=self.log)
+        self.polar_animations = PolarAnimations(self.output)
         #: Power animations
-        self.power_animations = PowerAnimations(self.output, log=self.log)
+        self.power_animations = PowerAnimations(self.output)
 
     def get_last_volume(self) -> float:
         """Return the last volume value to inform vmeters."""
@@ -36,6 +36,8 @@ class RestimControl(PublicComponent):
     @override
     async def init(self) -> None:
         await super().init()
+        await self.polar_animations.init()
+        await self.power_animations.init()
         await self.start_task(self.polar_animations.animation_task())
         await self.start_task(self.power_animations.animation_task())
 
