@@ -21,6 +21,22 @@ class Deck(DJ):
         self.deck = deck
 
 
+class Pause(Deck):
+    """Change the paused state of a deck."""
+
+    def __init__(self, *, deck: str, paused: bool) -> None:
+        """
+        :param deck: deck to control
+        :param paused: new paused state
+        """
+        super().__init__(deck=deck)
+        self.paused = paused
+
+    @override
+    def __str__(self) -> str:
+        return f"pause:{self.deck}:{self.paused!r}"
+
+
 class DeckValue(Deck):
     """A value from a deck control."""
 

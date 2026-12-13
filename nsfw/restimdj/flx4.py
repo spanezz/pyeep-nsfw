@@ -200,6 +200,53 @@ class ShiftButton(DeckButton):
         self.deck.shift = on
 
 
+class PlayPauseButton(DeckButton):
+    def __init__(
+        self,
+        deck: "Deck",
+    ) -> None:
+        self.deck = deck
+        self.name = "play/pause"
+        self.channel = deck.idx
+        self.paused: bool = False
+        self.just_paused: bool = False
+
+    @override
+    def channels(self) -> list[int]:
+        return [self.channel]
+
+    def make_events(self) -> list[AppEvent]:
+        return [events.Pause(deck=self.deck.name, paused=self.paused)]
+
+    @override
+    def on_note(
+        self, channel: int, note: int, on: bool
+    ) -> list[AppEvent] | None:
+        shift = note == 14
+        if shift:
+            self.paused = not self.paused
+            return self.make_events()
+
+        if on:
+            if not self.paused:
+                self.paused = True
+                self.just_paused = True
+                return self.make_events()
+        else:
+            if self.paused:
+                if self.just_paused:
+                    self.just_paused = False
+                else:
+                    self.paused = False
+                    return self.make_events()
+
+        return []
+
+    @override
+    def notes(self) -> list[int]:
+        return [11, 14]
+
+
 class PerformancePadTab(NoteConsumer):
     # MIDI notes by tab number (normal and shifted)
     MIDI_NOTES = (
@@ -429,8 +476,7 @@ class Deck:
         flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
         flx4.add_note_consumer(DeckButton(self, "cue", idx, 12))
         flx4.add_note_consumer(DeckButton(self, "shift cue", idx, 72))
-        flx4.add_note_consumer(DeckButton(self, "play/pause", idx, 11))
-        flx4.add_note_consumer(DeckButton(self, "shift play/pause", idx, 14))
+        flx4.add_note_consumer(PlayPauseButton(self))
         flx4.add_control_consumer(CFX(self))
 
     @override

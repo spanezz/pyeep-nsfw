@@ -21,9 +21,6 @@ class RestimControl(PublicComponent):
         self.output = DeckOutput(self.mixer, "left")
         #: Paused state
         self.pause: bool = False
-        #: True when we just entered pause, used to avoid resuming from pause
-        #: when the play/pause button is depressed
-        self.just_paused: bool = False
         #: Polar animations
         self.polar_animations = PolarAnimations(self.output)
         #: Power animations
@@ -55,23 +52,9 @@ class RestimControl(PublicComponent):
             return False
         handled = False
         match evt:
-            case events.DeckButton():
-                match evt.name:
-                    case "play/pause":
-                        if evt.on:
-                            if not self.pause:
-                                await self.set_pause(True)
-                                self.just_paused = True
-                        else:
-                            if self.pause:
-                                if self.just_paused:
-                                    self.just_paused = False
-                                else:
-                                    await self.set_pause(False)
-                        handled = True
-                    case "shift play/pause":
-                        await self.set_pause(not self.pause)
-                        handled = True
+            case events.Pause():
+                await self.set_pause(evt.paused)
+                handled = True
             case events.DeckValue():
                 match evt.name:
                     case "cfx":
