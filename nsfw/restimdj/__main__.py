@@ -39,7 +39,7 @@ class Jog(ApplicationAsyncCmdClientApp):
         parser.add_argument(
             "--ws",
             type=str,
-            default="ws://[::1]:12346/tcode",
+            default="ws://localhost:12346/tcode",
             help="Restim t-code websocket URL to connect to",
         )
         return parser
