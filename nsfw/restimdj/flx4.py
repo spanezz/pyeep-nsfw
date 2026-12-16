@@ -9,7 +9,12 @@ import jack
 import mido
 
 from pyeep.app.base import AppEvent
-from pyeep.midisynth.jack import MIDIHandler, MIDIInput, JackClient
+from pyeep.midisynth.jack import (
+    MIDIInputHandler,
+    MIDIInput,
+    JackClient,
+    MIDIOutputHandler,
+)
 from pyeep.midisynth.messages import MIDIMessage
 
 from . import events
@@ -529,10 +534,8 @@ class Deck:
         self.flx4.set_vmeter(self.idx, value)
 
 
-class FLX4(MIDIHandler):
+class FLX4(MIDIInputHandler, MIDIOutputHandler):
     """Copy messages from JACK to the main event loop."""
-
-    midi_input: "FLX4MIDIInput"
 
     def __init__(
         self,
@@ -556,11 +559,7 @@ class FLX4(MIDIHandler):
         )
         self.deck0 = Deck(self, "left", 0)
         self.deck1 = Deck(self, "right", 1)
-
-    @override
-    def register(self, midi_input: "MIDIInput") -> None:
-        super().register(midi_input)
-        assert isinstance(midi_input, FLX4MIDIInput)
+        self.at_start: bool = True
 
     def add_control_consumer(self, consumer: ControlConsumer) -> None:
         for channel in consumer.channels():
@@ -586,20 +585,18 @@ class FLX4(MIDIHandler):
             note=note,
             velocity=0x7F if on else 0,
         )
-        assert self.midi_input.command_port is not None
-        self.midi_input.command_port.write_midi_event(0, cmd.bin())
+        logging.info("set led old %d %d %d", channel, note, on)
+        self.midi_output.port.write_midi_event(0, cmd.bin())
 
     def set_led(self, led: tuple[int, int], on: bool) -> None:
         """Turn off or on a LED."""
         value = 0x7F if on else 0
-        assert self.midi_input.command_port is not None
         # logging.info("set led %r", [*led, value])
-        self.midi_input.command_port.write_midi_event(0, [*led, value])
+        self.midi_output.port.write_midi_event(0, [*led, value])
 
     def set_vmeter(self, channel: int, value: float) -> None:
         """Turn off or on a LED."""
-        assert self.midi_input.command_port is not None
-        self.midi_input.command_port.write_midi_event(
+        self.midi_output.port.write_midi_event(
             0, [0xB0 + channel, 0x02, int(value * 127)]
         )
 
@@ -628,7 +625,7 @@ class FLX4(MIDIHandler):
             await self.queue.put(event)
 
     @override
-    def midi_process(self, messages: list[MIDIMessage]) -> None:
+    def midi_process_input(self, messages: list[MIDIMessage]) -> None:
         # NOTE: this runs in JACK's realtime thread
         unprocessed: list[MIDIMessage] = []
         new_events: list[AppEvent] = []
@@ -653,60 +650,22 @@ class FLX4(MIDIHandler):
                 self.loop,
             )
 
-
-class FLX4MIDIInput(MIDIInput):
-    def __init__(self, *, name: str = "MIDI input") -> None:
-        super().__init__(name=name)
-        self.command_port: jack.OwnMidiPort | None = None
-        self.vmeter_source: VmeterSource | None = None
-        self.flx4: FLX4 | None = None
-        self.at_start: bool = True
-
-    def create_command_port(self) -> None:
-        """Create the command port and connect it to the FLX4."""
-        command_port = self.jack_client.midi_outports.register("FLX4 commands")
-        assert isinstance(command_port, jack.OwnMidiPort)
-        self.command_port = command_port
-
-        PORT_NAME = "DDJ-FLX4 MIDI 1 (playback)"
-        flx4_input_port: jack.MidiPort | None = None
-        for port in self.jack_client.get_ports(is_midi=True, is_output=False):
-            if port.shortname == PORT_NAME:
-                assert isinstance(port, jack.MidiPort)
-                flx4_input_port = port
-                break
-        if flx4_input_port is None:
-            logging.error("MIDI command port %r not found", PORT_NAME)
-        else:
-            self.jack_client.connect(self.command_port, flx4_input_port)
-
-    @override
-    def register(self, client: "JackClient") -> None:
-        super().register(client)
-        self.create_command_port()
-
     def update_vmeter(self) -> None:
         assert self.vmeter_source is not None
-        assert self.flx4 is not None
 
         # Read last sent volume from RestimControl and send it to vmeter
         # TODO: control separate decks separately
         if (last_volume := self.vmeter_source.get_last_volume()) is None:
             return
 
-        self.flx4.deck0.set_vmeter(last_volume)
-        self.flx4.deck1.set_vmeter(last_volume)
+        self.deck0.set_vmeter(last_volume)
+        self.deck1.set_vmeter(last_volume)
 
     @override
-    def jack_process(self, frames: int) -> None:
-        if self.command_port is not None:
-            self.command_port.clear_buffer()
-
-        super().jack_process(frames)
-
-        if self.at_start and self.flx4 is not None:
-            self.flx4.clear_leds()
+    def midi_process_output(self) -> None:
+        if self.at_start:
+            self.clear_leds()
             self.at_start = False
 
-        if self.vmeter_source is not None and self.flx4 is not None:
+        if self.vmeter_source is not None:
             self.update_vmeter()
