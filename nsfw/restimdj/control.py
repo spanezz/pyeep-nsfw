@@ -1,10 +1,11 @@
-from typing import override, Unpack
+from typing import override, Unpack, Any
 
 from pyeep.nodes.component import ComponentArgs, PublicComponent
 
 from . import events
-from .polar import PolarAnimations
-from .power import PowerAnimations
+from .effects import Effect, EffectsBank
+from .polar import PolarEffectsBank
+from .power import PowerEffectsBank
 from .restim import Mixer, DeckOutput
 
 
@@ -21,10 +22,14 @@ class RestimControl(PublicComponent):
         self.output = DeckOutput(self.mixer, "left")
         #: Paused state
         self.pause: bool = False
-        #: Polar animations
-        self.polar_animations = PolarAnimations(self.output)
-        #: Power animations
-        self.power_animations = PowerAnimations(self.output)
+        self.effect_banks: dict[str, EffectsBank[Any]] = {
+            #: Polar animations
+            "polar": PolarEffectsBank(self.output),
+            #: Power animations
+            "power": PowerEffectsBank(self.output),
+        }
+        #: Active effects
+        self.effects: dict[str, Effect[Any]] = {}
 
     def get_last_volume(self) -> float:
         """Return the last volume value to inform vmeters."""
@@ -33,16 +38,14 @@ class RestimControl(PublicComponent):
     @override
     async def init(self) -> None:
         await super().init()
-        await self.polar_animations.init()
-        await self.power_animations.init()
-        await self.start_task(self.polar_animations.animation_task())
-        await self.start_task(self.power_animations.animation_task())
+        for effects in self.effect_banks.values():
+            await self.start_task(effects.animation_task())
 
     async def set_pause(self, on: bool) -> None:
         """Set pause state."""
         self.pause = on
-        await self.polar_animations.set_pause(on)
-        await self.power_animations.set_pause(on)
+        for effect in self.effects.values():
+            await effect.set_pause(on)
         self.log.info("Pause state: %s", self.pause)
 
     async def on_event(self, evt: events.DJ) -> bool:
@@ -54,6 +57,33 @@ class RestimControl(PublicComponent):
         match evt:
             case events.Pause():
                 await self.set_pause(evt.paused)
+                handled = True
+            case events.EffectStart():
+                if (bank := self.effect_banks.get(evt.bank)) is None:
+                    self.log.error("%r: effect bank not found", evt.bank)
+                    return False
+                if (effect := await bank.start_effect(evt.name)) is None:
+                    self.log.error(
+                        "%r: effect not found in bank %r", evt.name, evt.bank
+                    )
+                    return False
+                self.effects[evt.key] = effect
+                handled = True
+            case events.EffectStop():
+                if (effect := self.effects.get(evt.key)) is None:
+                    self.log.error("%r: active effect not found", evt.key)
+                    return False
+                effect.stop()
+                handled = True
+            case events.EffectsTempo():
+                for key in evt.keys:
+                    if effect := self.effects.get(key):
+                        await effect.set_tempo(evt.value)
+                handled = True
+            case events.EffectsGain():
+                for key in evt.keys:
+                    if effect := self.effects.get(key):
+                        await effect.set_gain(evt.value)
                 handled = True
             case events.DeckValue():
                 match evt.name:
@@ -107,8 +137,8 @@ class RestimControl(PublicComponent):
                     #     )
                     #     await self.restim.send_tcode_pulse_rise_time(value)
 
-        if not handled:
-            handled = await self.polar_animations.on_event(evt) or handled
-            handled = await self.power_animations.on_event(evt) or handled
+        # if not handled:
+        #    for effects in self.effect_banks.values():
+        #        handled = await effects.on_event(evt) or handled
 
         return handled

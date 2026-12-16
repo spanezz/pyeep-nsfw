@@ -11,7 +11,7 @@ from pyeep.animator import PowerAnimator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
 from . import events
-from .animation import PerformancePadAnimation, PadAnimations
+from .effects import Effect, EffectsBank
 from .restim import DeckOutput
 
 #: Frame rate of volume animation in Hz
@@ -32,52 +32,50 @@ class BaseVolumeAnimation(Animation[float]):
         self.base = value
 
 
-class AnimationBase(PerformancePadAnimation[float], abc.ABC):
+class EffectBase(Effect[float], abc.ABC):
     """Animation tied to a performance pad."""
 
     CATEGORY = "power"
 
-    def __init__(self, name: str) -> None:
-        super().__init__(name)
+    def __init__(self, *, bank: "EffectsBank[float]", name: str) -> None:
+        super().__init__(bank=bank, name=name)
         #: Base frequency scaling (-1 to 1)
         self.freq_scale: float = 0
         #: Base depth (0 to 1)
         self.depth: float = 0.1
+        #: If True, everything is paused
+        self.pause: bool = False
 
     @override
-    async def on_event(self, evt: events.Deck) -> bool:
-        match evt:
-            case events.DeckValue():
-                match evt.name:
-                    case "trim":
-                        self.depth = evt.value
-                        self.log.info(
-                            "%s: set power modulation depth to %.2f",
-                            self.name,
-                            evt.value,
-                        )
-                        return True
-                    case "tempo":
-                        self.freq_scale = evt.value
-                        self.log.info(
-                            "%s: set power modulation freqency scale to %.2f",
-                            self.name,
-                            evt.value,
-                        )
-                        return True
-        return False
+    async def set_pause(self, pause: bool) -> None:
+        self.pause = pause
+
+    @override
+    async def set_tempo(self, value: float) -> None:
+        self.freq_scale = value
+        self.log.info(
+            "%s: set power modulation freqency scale to %.2f", self.name, value
+        )
+
+    @override
+    async def set_gain(self, value: float) -> None:
+        self.depth = value
+        self.log.info(
+            "%s: set power modulation depth to %.2f", self.name, value
+        )
 
 
-class SquareWaveAnimation(AnimationBase):
+class SquareWaveEffect(EffectBase):
     """Square wave with the given frequency, from -depth to +depth."""
 
     def __init__(
         self,
         *,
+        bank: "EffectsBank[float]",
         name: str,
         freq: Callable[[float], float] = lambda x: x,
     ) -> None:
-        super().__init__(name)
+        super().__init__(bank=bank, name=name)
         self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
         #: Modifier function over the base frequency
         self.freq = freq
@@ -89,6 +87,8 @@ class SquareWaveAnimation(AnimationBase):
             return None
         try:
             if self.last_time_ns is None:
+                return 0
+            if self.pause:
                 return 0
             elapsed = time_ns - self.last_time_ns
             frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
@@ -100,16 +100,17 @@ class SquareWaveAnimation(AnimationBase):
             self.last_time_ns = time_ns
 
 
-class SineWaveAnimation(AnimationBase):
+class SineWaveEffect(EffectBase):
     """Square wave with the given frequency, from -depth to +depth."""
 
     def __init__(
         self,
         *,
+        bank: "EffectsBank[float]",
         name: str,
         freq: Callable[[float], float] = lambda x: x,
     ) -> None:
-        super().__init__(name)
+        super().__init__(bank=bank, name=name)
         self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
         #: Modifier function over the base frequency
         self.freq = freq
@@ -121,6 +122,8 @@ class SineWaveAnimation(AnimationBase):
             return None
         try:
             if self.last_time_ns is None:
+                return 0
+            if self.pause:
                 return 0
             elapsed = time_ns - self.last_time_ns
             frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
@@ -132,16 +135,17 @@ class SineWaveAnimation(AnimationBase):
             self.last_time_ns = time_ns
 
 
-class SawWaveAnimation(AnimationBase):
+class SawWaveEffect(EffectBase):
     """Square wave with the given frequency, from -depth to +depth."""
 
     def __init__(
         self,
         *,
+        bank: "EffectsBank[float]",
         name: str,
         freq: Callable[[float], float] = lambda x: x,
     ) -> None:
-        super().__init__(name)
+        super().__init__(bank=bank, name=name)
         self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
         #: Modifier function over the base frequency
         self.freq = freq
@@ -154,6 +158,8 @@ class SawWaveAnimation(AnimationBase):
         try:
             if self.last_time_ns is None:
                 return 0
+            if self.pause:
+                return 0
             elapsed = time_ns - self.last_time_ns
             frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
             freq = self.freq(self.freq_scale)
@@ -164,49 +170,34 @@ class SawWaveAnimation(AnimationBase):
             self.last_time_ns = time_ns
 
 
-class PowerAnimations(PadAnimations[float]):
+class PowerEffectsBank(EffectsBank[float]):
     """Control power animations."""
 
-    ANIMATION_BANKS = [
-        [None] * 8,
-        [
-            partial(
-                SquareWaveAnimation,
-                name="rumble",
-                freq=lambda f: 5 + 15 * (f + 1) / 2,
-            ),
-            partial(
-                SquareWaveAnimation,
-                name="pulse",
-                freq=lambda f: 2 + 3 * (f + 1) / 2,
-            ),
-            partial(
-                SquareWaveAnimation,
-                name="long zap",
-                freq=lambda f: 0.1 + (f + 1) / 2,
-            ),
-            partial(
-                SineWaveAnimation,
-                name="wave",
-                freq=lambda f: 0.1 + (f + 1) / 2,
-            ),
-            partial(
-                SawWaveAnimation,
-                name="wave",
-                freq=lambda f: 0.1 + (f + 1) / 2,
-            ),
-            None,
-            None,
-            None,
-        ],
-        [None] * 8,
-        [None] * 8,
-    ]
+    EFFECTS = {
+        "1": partial(
+            SquareWaveEffect,
+            freq=lambda f: 5 + 15 * (f + 1) / 2,
+        ),  # name="rumble",
+        "2": partial(
+            SquareWaveEffect,
+            freq=lambda f: 2 + 3 * (f + 1) / 2,
+        ),  # name="pulse",
+        "3": partial(
+            SquareWaveEffect,
+            freq=lambda f: 0.1 + (f + 1) / 2,
+        ),  # name="long zap",
+        "4": partial(
+            SineWaveEffect,
+            freq=lambda f: 0.1 + (f + 1) / 2,
+        ),  # name="wave",
+        "5": partial(
+            SawWaveEffect,
+            freq=lambda f: 0.1 + (f + 1) / 2,
+        ),  # name="wave",
+    }
 
     def __init__(self, output: DeckOutput) -> None:
         super().__init__(output, "power")
-        #: Paused state
-        self.pause: bool = False
         #: Base volume
         self.base = BaseVolumeAnimation()
         #: Volume animator
@@ -214,28 +205,22 @@ class PowerAnimations(PadAnimations[float]):
             "volume", int(1_000_000_000 / POWER_FRAME_RATE)
         )
         self.animator.add_at_next_tick(self.base)
-        self.my_tabs.add(2)
 
+    @override
     async def animation_task(self) -> None:
         async for val in self.animator.values():
-            if self.pause:
-                await self.output.set_volume(0)
-            else:
-                await self.output.set_volume(val)
+            await self.output.set_volume(val)
 
-    @override
-    async def set_pause(self, on: bool) -> None:
-        self.pause = on
-
-    @override
-    async def on_event(self, evt: events.Deck) -> bool:
-        if await super().on_event(evt):
-            return True
-        match evt:
-            case events.DeckValue():
-                match evt.name:
-                    case "volume":
-                        self.log.info("Set volume to %f", evt.value)
-                        self.base.set_value(evt.value)
-                        return True
-        return False
+    # TODO: currently unhandled
+    # @override
+    # async def on_event(self, evt: events.Deck) -> bool:
+    #     if await super().on_event(evt):
+    #         return True
+    #     match evt:
+    #         case events.DeckValue():
+    #             match evt.name:
+    #                 case "volume":
+    #                     self.log.info("Set volume to %f", evt.value)
+    #                     self.base.set_value(evt.value)
+    #                     return True
+    #     return False

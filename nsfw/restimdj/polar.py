@@ -11,7 +11,7 @@ from pyeep.midisynth.synth.synth import PhaseAccumulator
 
 from . import events
 from .restim import DeckOutput
-from .animation import PerformancePadAnimation, PadAnimations
+from .effects import Effect, EffectsBank
 
 #: Frame rate of polar animation in Hz
 POLAR_FRAME_RATE = 20
@@ -67,13 +67,20 @@ class AlphaBetaAnimator(Animator[PolarPos]):
         return AlphaBetaAnimations()
 
 
-class AnimationBase(PerformancePadAnimation[PolarPos], abc.ABC):
-    """Animation tied to a performance pad."""
+class EffectBase(Effect[PolarPos], abc.ABC):
+    """Polar position effect."""
 
     CATEGORY = "polar"
 
-    def __init__(self, name: str, freq: float = 0.3, r: float = 1.0) -> None:
-        super().__init__(name)
+    def __init__(
+        self,
+        *,
+        bank: "EffectsBank[PolarPos]",
+        name: str,
+        freq: float = 0.3,
+        r: float = 1.0,
+    ) -> None:
+        super().__init__(bank=bank, name=name)
         #: Phase accumulator
         self.pacc = PhaseAccumulator(POLAR_FRAME_RATE)
         #: If True, rotation is paused
@@ -99,8 +106,19 @@ class AnimationBase(PerformancePadAnimation[PolarPos], abc.ABC):
     def set_hold(self, hold: bool) -> None:
         self.hold = hold
 
-    def set_pause(self, pause: bool) -> None:
+    @override
+    async def set_pause(self, pause: bool) -> None:
         self.pause = pause
+
+    @override
+    async def set_tempo(self, value: float) -> None:
+        # TODO: not yet mapped
+        pass
+
+    @override
+    async def set_gain(self, value: float) -> None:
+        self.r = value
+        self.log.info("%s: set radius to %.2f", self.name, value)
 
     def set_r(self, r: float) -> None:
         self.r = r
@@ -138,43 +156,34 @@ class AnimationBase(PerformancePadAnimation[PolarPos], abc.ABC):
             case "top":
                 self.set_phi(self.phi + value / 720 * 2 * math.pi)
 
-    @override
-    async def on_event(self, evt: events.Deck) -> bool:
-        match evt:
-            case events.JogDialTouch():
-                self.set_hold(evt.touch)
-                if evt.shift:
-                    self.freq = 0.0
-                return True
-            case events.JogDial():
-                self.jog_dial_command(evt.name, evt.value, evt.shift)
-                return True
-            case events.DeckButton():
-                match evt.name:
-                    case "shift cue":
-                        if evt.on:
-                            self.cue_phi = self.phi
-                            self.log.info("angle saved for cue button")
-                        return True
-                    case "cue":
-                        if evt.on:
-                            self.set_phi(self.cue_phi)
-                            self.log.info("angle restored by cue button")
-                        return True
-            case events.DeckValue():
-                match evt.name:
-                    case "trim":
-                        self.r = evt.value
-                        self.log.info(
-                            "%s: set radius to %.2f",
-                            self.name,
-                            evt.value,
-                        )
-                        return True
-        return False
+    # TODO: currently unhandled
+    # @override
+    # async def on_event(self, evt: events.Deck) -> bool:
+    #     match evt:
+    #         case events.JogDialTouch():
+    #             self.set_hold(evt.touch)
+    #             if evt.shift:
+    #                 self.freq = 0.0
+    #             return True
+    #         case events.JogDial():
+    #             self.jog_dial_command(evt.name, evt.value, evt.shift)
+    #             return True
+    #         case events.DeckButton():
+    #             match evt.name:
+    #                 case "shift cue":
+    #                     if evt.on:
+    #                         self.cue_phi = self.phi
+    #                         self.log.info("angle saved for cue button")
+    #                     return True
+    #                 case "cue":
+    #                     if evt.on:
+    #                         self.set_phi(self.cue_phi)
+    #                         self.log.info("angle restored by cue button")
+    #                     return True
+    #     return False
 
 
-class CircleAnimation(AnimationBase):
+class CircleEffect(EffectBase):
     """Move along a circle."""
 
     @override
@@ -201,11 +210,17 @@ class CircleAnimation(AnimationBase):
             self.last_time_ns = time_ns
 
 
-class RadiusAnimation(AnimationBase):
+class RadiusEffect(EffectBase):
     """Move back and forth among the radius."""
 
-    def __init__(self, name: str, freq: float = 0.3, r: float = 1.0) -> None:
-        super().__init__(name, freq, r)
+    def __init__(
+        self,
+        bank: "EffectsBank[PolarPos]",
+        name: str,
+        freq: float = 0.3,
+        r: float = 1.0,
+    ) -> None:
+        super().__init__(bank=bank, name=name, freq=freq, r=r)
         self.angle: float = math.pi / 2
 
     @override
@@ -228,23 +243,13 @@ class RadiusAnimation(AnimationBase):
         )
 
 
-class PolarAnimations(PadAnimations[PolarPos]):
+class PolarEffectsBank(EffectsBank[PolarPos]):
     """Control polar animations."""
 
-    ANIMATION_BANKS = [
-        [
-            partial(CircleAnimation, name="circle"),
-            partial(RadiusAnimation, name="radius"),
-            None,
-            None,
-            None,
-            None,
-            None,
-        ],
-        [None] * 8,
-        [None] * 8,
-        [None] * 8,
-    ]
+    EFFECTS = {
+        "1": CircleEffect,  # name="circle"
+        "2": RadiusEffect,  # name="radius"
+    }
 
     def __init__(self, output: DeckOutput) -> None:
         super().__init__(output, "polar")
@@ -252,21 +257,15 @@ class PolarAnimations(PadAnimations[PolarPos]):
         self.animator = AlphaBetaAnimator(
             "polar", int(1_000_000_000 / POLAR_FRAME_RATE)
         )
-        self.my_tabs.add(1)
 
     @override
-    async def set_pause(self, on: bool) -> None:
-        for animation in self.active_animations():
-            assert isinstance(animation, AnimationBase)
-            animation.set_pause(on)
-
     async def animation_task(self) -> None:
         async for val in self.animator.values():
             alpha, beta = val.to_coords()
             await self.output.set_alpha_beta(alpha, beta)
 
-    @override
-    async def on_event(self, evt: events.Deck) -> bool:
-        if await super().on_event(evt):
-            return True
-        return await self.on_animation_event(evt)
+    # @override
+    # async def on_event(self, evt: events.Deck) -> bool:
+    #     if await super().on_event(evt):
+    #         return True
+    #     return await self.on_animation_event(evt)

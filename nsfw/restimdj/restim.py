@@ -7,7 +7,6 @@ from nsfw.restim.restim import Restim
 class Mixer:
     """Send parameter change commands to restim."""
 
-    # TODO: also log a trace of them, to be converted to a funscript
     def __init__(self, restim: Restim) -> None:
         self.session_start = tm.time_ns()
         self.restim = restim

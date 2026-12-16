@@ -1,0 +1,60 @@
+import logging
+import abc
+from typing import override
+
+from pyeep.models.animation import Animation
+from pyeep.animator import Animator
+
+from . import events
+from .restim import DeckOutput
+
+
+class Effect[T](Animation[T], abc.ABC):
+    """Animation tied to a performance pad."""
+
+    def __init__(self, *, bank: "EffectsBank[T]", name: str) -> None:
+        self.bank = bank
+        self.name = name
+        self.log = logging.getLogger(f"effect.{self.bank.name}.{self.name}")
+        self.stop_requested: bool = False
+
+    def stop(self) -> None:
+        self.stop_requested = True
+
+    @abc.abstractmethod
+    async def set_pause(self, on: bool) -> None:
+        """Set pause state for this effect."""
+
+    @abc.abstractmethod
+    async def set_tempo(self, value: float) -> None:
+        """Set the tempo for this effect."""
+
+    @abc.abstractmethod
+    async def set_gain(self, value: float) -> None:
+        """Set the gain for this effect."""
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class EffectsBank[T](abc.ABC):
+    EFFECTS: dict[str, type[Effect[T]]]
+    animator: Animator[T]
+
+    def __init__(self, output: DeckOutput, name: str) -> None:
+        self.log = logging.getLogger(f"effects.{output.name}.{name}")
+        self.output = output
+        self.name = name
+
+    @abc.abstractmethod
+    async def animation_task(self) -> None:
+        """Task running the actual animations."""
+
+    async def start_effect(self, name: str) -> Effect[T] | None:
+        """Start a named effect from this bank."""
+        if (effect_cls := self.EFFECTS.get(name)) is None:
+            return None
+        effect = effect_cls(bank=self, name=name)
+        self.animator.add_at_next_tick(effect)
+        return effect

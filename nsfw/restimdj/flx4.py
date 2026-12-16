@@ -94,29 +94,37 @@ class Value16(ControlConsumer, abc.ABC):
         return [self.control, self.control + 32]
 
 
-class Tempo(Value16):
+class EffectsControl:
     def __init__(self, deck: "Deck") -> None:
-        super().__init__("tempo", deck.idx, 0)
         self.deck = deck
+
+    def active_keys(self) -> list[str]:
+        return [pad.key for pad in self.deck.active_tab.pads if pad.active]
+
+
+class Tempo(Value16, EffectsControl):
+    def __init__(self, deck: "Deck") -> None:
+        Value16.__init__(self, "tempo", deck.idx, 0)
+        EffectsControl.__init__(self, deck)
 
     @override
     def make_event(self, raw: int) -> events.DJ:
         value = (8192 - raw) / 8192.0
-        return events.DeckValueRelative(
-            deck=self.deck.name, name=self.name, value=value
+        return events.EffectsTempo(
+            deck=self.deck.name, keys=self.active_keys(), value=value
         )
 
 
-class Trim(Value16):
+class Trim(Value16, EffectsControl):
     def __init__(self, deck: "Deck") -> None:
-        super().__init__("trim", deck.idx, 4)
-        self.deck = deck
+        Value16.__init__(self, "trim", deck.idx, 4)
+        EffectsControl.__init__(self, deck)
 
     @override
     def make_event(self, raw: int) -> events.DJ:
         value = raw / 16384.0
-        return events.DeckValueAbsolute(
-            deck=self.deck.name, name=self.name, value=value
+        return events.EffectsGain(
+            deck=self.deck.name, keys=self.active_keys(), value=value
         )
 
 
@@ -264,12 +272,14 @@ class PerformancePadTab(NoteConsumer):
         self,
         deck: "Deck",
         tabidx: int,
+        effects_bank: str = "",
     ) -> None:
         self.deck = deck
+        #: Name of the effects bank associated with this tab
+        self.effects_bank: str = effects_bank
         self.tabidx = tabidx
         self.channel = deck.idx
         self.note = self.MIDI_NOTES[tabidx]
-        self.active: bool = False
         deck.flx4.add_note_consumer(self)
         self.pads: list["PerformancePad"] = []
         for padidx in range(8):
@@ -315,12 +325,11 @@ class PerformancePadTab(NoteConsumer):
 
         :param tab: tab number (1 to 8)
         """
+        # Set the active tab in the deck
+        self.deck.active_tab = self
+
         # Method that works
         self.deck.flx4.set_led_old(self.deck.idx, self.note, True)
-        self.active = True
-        for tab in self.deck.tabs:
-            if tab != self:
-                tab.active = False
 
         # Method that I couldn't make work
         # LEDS_BY_NOTE = {
@@ -345,7 +354,9 @@ class PerformancePadTab(NoteConsumer):
 class PerformancePad(NoteConsumer):
     def __init__(self, tab: PerformancePadTab, padidx: int) -> None:
         self.tab = tab
-        self.name = f"performance pad {tab.tabidx+1}:{padidx+1}"
+        #: Identifier used for tracking the corresponding effects
+        self.key = f"{tab.tabidx+1}:{padidx+1}"
+        self.name = f"performance pad {self.key}"
         self.padidx = padidx
         self.pad = padidx + 1
         self.base_channel = 7 + self.tab.deck.idx * 2
@@ -377,21 +388,26 @@ class PerformancePad(NoteConsumer):
             return []
         shift = channel != self.base_channel
         if shift:
-            changed = self.toggle_selected()
+            self.toggle_selected()
+            # No event needs to be fired for selection toggle
         else:
             self.toggle_active()
-            changed = True
-        if not changed:
-            return []
-        return [
-            events.PerformancePad(
-                deck=self.tab.deck.name,
-                tab=self.tab.tabidx + 1,
-                pad=self.pad,
-                active=self.active,
-                selected=self.selected,
-            )
-        ]
+            if self.active:
+                # If activated: start animation
+                return [
+                    events.EffectStart(
+                        deck=self.tab.deck.name,
+                        key=self.key,
+                        bank=self.tab.effects_bank,
+                        name=str(self.pad),
+                    )
+                ]
+            else:
+                # If deactivated: stop animation
+                return [
+                    events.EffectStop(deck=self.tab.deck.name, key=self.key)
+                ]
+        return []
 
     def set_led(self, shift: bool, on: bool) -> None:
         # This also works
@@ -492,15 +508,24 @@ class Deck:
         self.shift: bool = False
         flx4.add_control_consumer(self.jog_dial)
         flx4.add_note_consumer(self.jog_dial)
-        flx4.add_control_consumer(Tempo(self))
         flx4.add_control_consumer(Volume(self))
-        flx4.add_control_consumer(Trim(self))
         flx4.add_control_consumer(PitchPot(self, "hi", 7))
         flx4.add_control_consumer(PitchPot(self, "mid", 11))
         flx4.add_control_consumer(PitchPot(self, "low", 15))
-        self.tabs: list[PerformancePadTab] = []
-        for tabidx in range(8):
+
+        # Initialize performance pads
+        self.tabs: list[PerformancePadTab] = [
+            PerformancePadTab(self, 0, "polar"),
+            PerformancePadTab(self, 1, "power"),
+        ]
+        for tabidx in range(2, 8):
             self.tabs.append(PerformancePadTab(self, tabidx))
+        self.active_tab: PerformancePadTab = self.tabs[0]
+
+        # Controls that work on the selected pads in the current tab
+        flx4.add_control_consumer(Tempo(self))
+        flx4.add_control_consumer(Trim(self))
+
         flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
         flx4.add_note_consumer(DeckButton(self, "cue", idx, 12))
         flx4.add_note_consumer(DeckButton(self, "shift cue", idx, 72))

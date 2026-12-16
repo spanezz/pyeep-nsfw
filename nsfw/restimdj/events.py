@@ -112,18 +112,57 @@ class PerformancePadTabSelected(Deck):
         return f"padtab:{self.deck}:{self.name}"
 
 
-class PerformancePad(Deck):
-    def __init__(
-        self, *, deck: str, pad: int, tab: int, active: bool, selected: bool
-    ) -> None:
+class EffectStart(Deck):
+    """Start an effect."""
+
+    def __init__(self, *, deck: str, key: str, bank: str, name: str) -> None:
         super().__init__(deck=deck)
-        self.tab = tab
-        self.pad = pad
-        self.active = active
-        self.selected = selected
+        self.key = key
+        self.bank = bank
+        self.name = name
 
     @override
     def __str__(self) -> str:
-        active = "active" if self.active else "-"
-        selected = "selected" if self.selected else "-"
-        return f"perfpad:{self.deck}[{self.tab}]:{self.pad}:{active}:{selected}"
+        return f"effect_start:{self.deck}:{self.key}:{self.bank}:{self.name}"
+
+
+class EffectStop(Deck):
+    """Stop an effect."""
+
+    def __init__(self, *, deck: str, key: str) -> None:
+        super().__init__(deck=deck)
+        self.key = key
+
+    @override
+    def __str__(self) -> str:
+        return f"effect_start:{self.deck}:{self.key}"
+
+
+class EffectsTempo(Deck):
+    """Set the tempo for a set of effects."""
+
+    def __init__(self, *, deck: str, keys: list[str], value: float) -> None:
+        super().__init__(deck=deck)
+        self.keys = keys
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return (
+            f"effects_tempo:{self.deck}:{','.join(self.keys)}:{self.value:.2f}"
+        )
+
+
+class EffectsGain(Deck):
+    """Set the gain for a set of effects."""
+
+    def __init__(self, *, deck: str, keys: list[str], value: float) -> None:
+        super().__init__(deck=deck)
+        self.keys = keys
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return (
+            f"effects_gain:{self.deck}:{','.join(self.keys)}:{self.value:.2f}"
+        )
