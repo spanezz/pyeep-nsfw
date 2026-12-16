@@ -1,20 +1,13 @@
 import abc
-import time as tm
 import logging
 import asyncio
 from typing import override, Protocol
 from collections import defaultdict
 
-import jack
 import mido
 
 from pyeep.app.base import AppEvent
-from pyeep.midisynth.jack import (
-    MIDIInputHandler,
-    MIDIInput,
-    JackClient,
-    MIDIOutputHandler,
-)
+from pyeep.midisynth.jack import MIDIInputHandler, MIDIOutputHandler
 from pyeep.midisynth.messages import MIDIMessage
 
 from . import events
@@ -254,30 +247,35 @@ class PlayPauseButton(DeckButton):
 
 class PerformancePadTab(NoteConsumer):
     # MIDI notes by tab number (normal and shifted)
-    MIDI_NOTES = (
-        (27, 105),
-        (30, 107),
-        (32, 109),
-        (34, 111),
-    )
+    MIDI_NOTES = (27, 30, 32, 34, 105, 107, 109, 111)
     # Tab names by tab number (normal and shifted)
     TAB_NAMES = (
-        ("hot cue", "keyboard"),
-        ("pad fx1", "pad fx2"),
-        ("pad fx1", "pad fx2"),
-        ("beat jump", "beat loop"),
-        ("sampler", "key shift"),
+        "hot cue",
+        "pad fx1",
+        "beat jump",
+        "sampler",
+        "keyboard",
+        "pad fx2",
+        "beat loop",
+        "key shift",
     )
 
     def __init__(
         self,
         deck: "Deck",
-        idx: int,
+        tabidx: int,
     ) -> None:
         self.deck = deck
-        self.idx = idx
+        self.tabidx = tabidx
         self.channel = deck.idx
-        self.note, self.note_shifted = self.MIDI_NOTES[idx]
+        self.note = self.MIDI_NOTES[tabidx]
+        self.active: bool = False
+        deck.flx4.add_note_consumer(self)
+        self.pads: list["PerformancePad"] = []
+        for padidx in range(8):
+            pad = PerformancePad(self, padidx)
+            self.pads.append(pad)
+            deck.flx4.add_note_consumer(pad)
 
     @override
     def channels(self) -> list[int]:
@@ -285,7 +283,7 @@ class PerformancePadTab(NoteConsumer):
 
     @override
     def notes(self) -> list[int]:
-        return [self.note, self.note_shifted]
+        return [self.note]
 
     @override
     def on_note(
@@ -297,16 +295,13 @@ class PerformancePadTab(NoteConsumer):
 
         # Get the tab number from the note
         if note == self.note:
-            tab = self.idx + 1
-            name = self.TAB_NAMES[self.idx][0]
-        elif note == self.note_shifted:
-            tab = self.idx + 5
-            name = self.TAB_NAMES[self.idx][1]
+            tab = self.tabidx + 1
+            name = self.TAB_NAMES[self.tabidx]
         else:
             return None
 
         # Turn on the shift led. The console will turn the previous one off
-        self.deck.set_active_performance_pad(tab)
+        self.set_active()
 
         return [
             events.PerformancePadTabSelected(
@@ -314,15 +309,47 @@ class PerformancePadTab(NoteConsumer):
             )
         ]
 
+    def set_active(self) -> None:
+        """
+        Set this tab as active in the console.
+
+        :param tab: tab number (1 to 8)
+        """
+        # Method that works
+        self.deck.flx4.set_led_old(self.deck.idx, self.note, True)
+        self.active = True
+        for tab in self.deck.tabs:
+            if tab != self:
+                tab.active = False
+
+        # Method that I couldn't make work
+        # LEDS_BY_NOTE = {
+        #     27: [(0x90, 0x1B), (0x91, 0x1B)],
+        #     105: [(0x90, 0x69), (0x91, 0x69)],
+        #     30: [(0x90, 0x1E), (0x91, 0x1E)],
+        #     107: [(0x90, 0x6B), (0x91, 0x6B)],
+        #     32: [(0x90, 0x20), (0x91, 0x20)],
+        #     109: [(0x90, 0x6D), (0x91, 0x6D)],
+        #     34: [(0x90, 0x22), (0x91, 0x22)],
+        #     111: [(0x90, 0x6F), (0x91, 0x6F)],
+        # }
+
+        # def set_current(self, note: int) -> None:
+        #     old_led = self.LEDS_BY_NOTE[self.current][self.deck]
+        #     new_led = self.LEDS_BY_NOTE[note][self.deck]
+        #     self.flx4.set_led(old_led, False)
+        #     self.flx4.set_led(new_led, False)
+        #     self.current = note
+
 
 class PerformancePad(NoteConsumer):
-    def __init__(self, deck: "Deck", tab: int, pad: int) -> None:
-        self.deck = deck
-        self.name = f"performance pad {tab}:{pad}"
+    def __init__(self, tab: PerformancePadTab, padidx: int) -> None:
         self.tab = tab
-        self.pad = pad
-        self.base_channel = 7 + deck.idx * 2
-        self.note = (self.pad - 1) + (self.tab - 1) * 16
+        self.name = f"performance pad {tab.tabidx+1}:{padidx+1}"
+        self.padidx = padidx
+        self.pad = padidx + 1
+        self.base_channel = 7 + self.tab.deck.idx * 2
+        self.note = self.padidx + self.tab.tabidx * 16
         # True if the unshifted pad is active
         self.active: bool = False
         # True if the shifted pad is also active
@@ -358,8 +385,8 @@ class PerformancePad(NoteConsumer):
             return []
         return [
             events.PerformancePad(
-                deck=self.deck.name,
-                tab=self.tab,
+                deck=self.tab.deck.name,
+                tab=self.tab.tabidx + 1,
                 pad=self.pad,
                 active=self.active,
                 selected=self.selected,
@@ -369,8 +396,8 @@ class PerformancePad(NoteConsumer):
     def set_led(self, shift: bool, on: bool) -> None:
         # This also works
         # self.deck.flx4.set_led_old(channel, note, self.active[int(shift)])
-        byte0 = 0x97 + int(shift) + self.deck.idx * 2
-        self.deck.flx4.set_led((byte0, self.note), on)
+        byte0 = 0x97 + int(shift) + self.tab.deck.idx * 2
+        self.tab.deck.flx4.set_led((byte0, self.note), on)
 
     @override
     def channels(self) -> list[int]:
@@ -471,13 +498,9 @@ class Deck:
         flx4.add_control_consumer(PitchPot(self, "hi", 7))
         flx4.add_control_consumer(PitchPot(self, "mid", 11))
         flx4.add_control_consumer(PitchPot(self, "low", 15))
-        for tabidx in range(4):
-            flx4.add_note_consumer(PerformancePadTab(self, tabidx))
-            flx4.add_note_consumer(PerformancePadTab(self, tabidx))
-            for padidx in range(8):
-                flx4.add_note_consumer(
-                    PerformancePad(self, tabidx + 1, padidx + 1)
-                )
+        self.tabs: list[PerformancePadTab] = []
+        for tabidx in range(8):
+            self.tabs.append(PerformancePadTab(self, tabidx))
         flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
         flx4.add_note_consumer(DeckButton(self, "cue", idx, 12))
         flx4.add_note_consumer(DeckButton(self, "shift cue", idx, 72))
@@ -488,40 +511,8 @@ class Deck:
     def __str__(self) -> str:
         return self.name
 
-    def set_active_performance_pad(self, tab: int) -> None:
-        """
-        Set the active performance pad tab in the console.
-
-        :param tab: tab number (1 to 8)
-        """
-        # Method that works
-        if tab >= 5:
-            note = PerformancePadTab.MIDI_NOTES[tab - 5][1]
-        else:
-            note = PerformancePadTab.MIDI_NOTES[tab - 1][0]
-        self.flx4.set_led_old(self.idx, note, True)
-
-        # Method that I couldn't make work
-        # LEDS_BY_NOTE = {
-        #     27: [(0x90, 0x1B), (0x91, 0x1B)],
-        #     105: [(0x90, 0x69), (0x91, 0x69)],
-        #     30: [(0x90, 0x1E), (0x91, 0x1E)],
-        #     107: [(0x90, 0x6B), (0x91, 0x6B)],
-        #     32: [(0x90, 0x20), (0x91, 0x20)],
-        #     109: [(0x90, 0x6D), (0x91, 0x6D)],
-        #     34: [(0x90, 0x22), (0x91, 0x22)],
-        #     111: [(0x90, 0x6F), (0x91, 0x6F)],
-        # }
-
-        # def set_current(self, note: int) -> None:
-        #     old_led = self.LEDS_BY_NOTE[self.current][self.deck]
-        #     new_led = self.LEDS_BY_NOTE[note][self.deck]
-        #     self.flx4.set_led(old_led, False)
-        #     self.flx4.set_led(new_led, False)
-        #     self.current = note
-
     def clear_leds(self) -> None:
-        self.set_active_performance_pad(1)
+        self.tabs[0].set_active()
         for tabidx in range(4):
             for padidx in range(8):
                 for shift in 0, 1:

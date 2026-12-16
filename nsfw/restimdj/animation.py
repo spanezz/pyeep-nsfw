@@ -40,7 +40,7 @@ class PadAnimations[T](abc.ABC):
         self.output = output
         self.name = name
         #: Active animations, by performance pad tab
-        self.active: dict[tuple[int, int], PerformancePadAnimation[T]] = {}
+        self.active: dict[str, PerformancePadAnimation[T]] = {}
         #: Currently selected animations
         self.selected: set[PerformancePadAnimation[T]] = set()
         #: Pad tabs that we handle
@@ -60,10 +60,13 @@ class PadAnimations[T](abc.ABC):
         yield from self.active.values()
 
     async def set_animation(
-        self, tab: int, pad: int, active: bool, selected: bool
+        self,
+        key: str,
+        animation_cls: Callable[[], PerformancePadAnimation[T]],
+        active: bool,
+        selected: bool,
     ) -> None:
         """Turn an animation on or off."""
-        key = (tab - 1, pad - 1)
         current = self.active.get(key)
 
         if current and not active:
@@ -72,10 +75,8 @@ class PadAnimations[T](abc.ABC):
             del self.active[key]
             self.log.info("Animation %s stopped", current)
         elif active and not current:
-            animation_bank = self.ANIMATION_BANKS[tab - 1]
-            animation_cls = animation_bank[pad - 1]
             if animation_cls is None:
-                self.log.info("No animation for tab %d pad %d", tab, pad)
+                self.log.info("No animation for %s", key)
             else:
                 current = animation_cls()
                 self.animator.add_at_next_tick(current)
@@ -102,9 +103,13 @@ class PadAnimations[T](abc.ABC):
             case events.PerformancePad():
                 if evt.tab not in self.my_tabs:
                     return False
-                await self.set_animation(
-                    evt.tab, evt.pad, evt.active, evt.selected
-                )
+                animation_bank = self.ANIMATION_BANKS[evt.tab - 1]
+                animation_cls = animation_bank[evt.pad - 1]
+                if animation_cls is not None:
+                    key = f"{evt.tab}:{evt.pad}"
+                    await self.set_animation(
+                        key, animation_cls, evt.active, evt.selected
+                    )
                 for animation in self.active_animations():
                     if isinstance(animation, PerformancePadAnimation):
                         if not animation.stop_requested:
