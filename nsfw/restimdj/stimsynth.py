@@ -9,17 +9,18 @@ from .power import PowerEffectsBank
 from .restim import Mixer, DeckOutput
 
 
-class RestimControl(PublicComponent):
+class StimSynth(PublicComponent):
     """Get events from a DJ console and use them to control Restim."""
 
     def __init__(
-        self, *, mixer: Mixer, **kwargs: Unpack[ComponentArgs]
+        self, *, mixer: Mixer, deck: str, **kwargs: Unpack[ComponentArgs]
     ) -> None:
         super().__init__(**kwargs)
+        self.deck = deck
         self.mixer = mixer
         # TODO: remove, and go through mixer for everything
         self.restim = mixer.restim
-        self.output = DeckOutput(self.mixer, "left")
+        self.output = DeckOutput(self.mixer, deck)
         #: Paused state
         self.pause: bool = False
         self.effect_banks: dict[str, EffectsBank[Any]] = {
@@ -49,11 +50,7 @@ class RestimControl(PublicComponent):
             await effect.set_pause(on)
         self.log.info("Pause state: %s", self.pause)
 
-    async def on_event(self, evt: events.DJ) -> bool:
-        if not isinstance(evt, events.Deck):
-            return False
-        if evt.deck != "left":
-            return False
+    async def on_event(self, evt: events.Deck) -> bool:
         handled = False
         match evt:
             case events.Pause():

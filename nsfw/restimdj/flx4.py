@@ -257,6 +257,18 @@ class LoadButton(DeckButton):
             deck, name="load", channel=6, note=70 if deck.idx == 0 else 71
         )
 
+    @override
+    def make_events(self, on: bool) -> list[AppEvent]:
+        if on:
+            return [
+                events.LoadEffect(
+                    deck=self.deck.name,
+                    effects_bank=self.deck.active_tab.effects_bank,
+                )
+            ]
+        else:
+            return []
+
 
 class ShiftLoadButton(DeckButton):
     def __init__(self, deck: "Deck") -> None:
@@ -284,11 +296,9 @@ class Browse(ControlConsumer, NoteConsumer, FLX4Widget):
     ) -> list[AppEvent] | None:
         match note:
             case 65:
-                logging.info("browse press %r", on)
-                return []
+                return [events.BrowseEnter()]
             case 66:
-                logging.info("browse shift-press %r", on)
-                return []
+                return [events.BrowseBack()]
         return None
 
     @override
@@ -301,10 +311,11 @@ class Browse(ControlConsumer, NoteConsumer, FLX4Widget):
             delta = -(0x7F - value + 1)
         match control:
             case 64:
-                logging.info("browse rotate %d", delta)
-                return []
+                if delta < 0:
+                    return [events.BrowsePrevious(count=-delta)]
+                else:
+                    return [events.BrowseNext(count=delta)]
             case 100:
-                logging.info("browse shift-rotate %d", delta)
                 return []
         return None
 
@@ -585,12 +596,12 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         name: str = "FLX4",
         queue: asyncio.Queue[AppEvent],
         loop: asyncio.AbstractEventLoop,
-        vmeter_source: VmeterSource,
+        vmeter_sources: dict[str, VmeterSource],
     ) -> None:
         super().__init__(name=name)
         self.queue = queue
         self.loop = loop
-        self.vmeter_source = vmeter_source
+        self.vmeter_sources = vmeter_sources
         #: Mapping of channel numbers to [control number, consumer]
         self.control_consumers: dict[int, dict[int, ControlConsumer]] = (
             defaultdict(dict)
@@ -694,15 +705,12 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
             )
 
     def update_vmeter(self) -> None:
-        assert self.vmeter_source is not None
-
-        # Read last sent volume from RestimControl and send it to vmeter
-        # TODO: control separate decks separately
-        if (last_volume := self.vmeter_source.get_last_volume()) is None:
-            return
-
-        self.deck0.set_vmeter(last_volume)
-        self.deck1.set_vmeter(last_volume)
+        left = self.vmeter_sources["left"].get_last_volume()
+        right = self.vmeter_sources["right"].get_last_volume()
+        if left is not None:
+            self.deck0.set_vmeter(left)
+        if right is not None:
+            self.deck1.set_vmeter(right)
 
     @override
     def midi_process_output(self) -> None:
@@ -710,5 +718,4 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
             self.clear_leds()
             self.at_start = False
 
-        if self.vmeter_source is not None:
-            self.update_vmeter()
+        self.update_vmeter()

@@ -1,30 +1,139 @@
 import logging
 import argparse
 import asyncio
+from collections.abc import Sequence
 from typing import override, Unpack
 
-from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp
+from prompt_toolkit import widgets
+from prompt_toolkit.layout import containers
+
+from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp, ApplicationAsyncCmd
 from pyeep.app.base import AppEvent, BaseAppArgs
 from pyeep.midisynth.jack import JackClient, MIDIInput, MIDIOutput
 from pyeep.midisynth.messages import MIDIMessages
 
 from nsfw.restim.restim import Restim
-from .control import RestimControl
+from .stimsynth import StimSynth
 from .restim import Mixer
 from .flx4 import FLX4
 from . import events
 
 
-class Jog(ApplicationAsyncCmdClientApp):
+class BrowseSessionConfirmEvent(AppEvent):
+    def __init__(self, session: "BrowseSession") -> None:
+        self.session = session
+
+
+class BrowseSession(widgets.RadioList[str]):
+    """UI side of a console load/browse session."""
+
+    def __init__(
+        self,
+        event_queue: asyncio.Queue[AppEvent],
+        items: list[tuple[str, str]],
+        *,
+        deck: str,
+    ) -> None:
+        super().__init__(items)
+        self.event_queue = event_queue
+        self.deck = deck
+
+    def up(self) -> None:
+        if self._selected_index == 0:
+            self._selected_index = len(self.values) - 1
+        else:
+            self._selected_index -= 1
+        self.current_value = self.values[self._selected_index][0]
+
+    def down(self) -> None:
+        logging.info("ItemsSelect down %d", self._selected_index)
+        if self._selected_index >= len(self.values) - 1:
+            self._selected_index = 0
+        else:
+            self._selected_index += 1
+        self.current_value = self.values[self._selected_index][0]
+
+    async def confirm(self) -> None:
+        await self.event_queue.put(BrowseSessionConfirmEvent(self))
+
+
+class BrowseEffectBank(BrowseSession):
+    def __init__(
+        self, event_queue: asyncio.Queue[AppEvent], *, deck: str
+    ) -> None:
+        items: list[tuple[str, str]] = [
+            (str(i), f"Item {i}") for i in range(400)
+        ]
+        super().__init__(event_queue, items, deck=deck)
+
+
+class Interface(ApplicationAsyncCmd):
+    def __init__(self, handler_object: object | None = None) -> None:
+        self.normal_sidebar = widgets.TextArea("TODO: status")
+        self.browse_session: BrowseSession | None = None
+        super().__init__(handler_object)
+
+    def get_sidebar(self) -> containers.AnyContainer:
+        if self.browse_session:
+            return self.browse_session
+        else:
+            return self.normal_sidebar
+
+    @override
+    def get_main_widgets(self) -> Sequence[containers.AnyContainer]:
+        main_area = containers.VSplit(
+            [
+                self.term_window,
+                widgets.VerticalLine(),
+                containers.DynamicContainer(self.get_sidebar),
+            ]
+        )
+        return [
+            main_area,
+            widgets.HorizontalLine(),
+            self.cmdline,
+        ]
+
+    async def on_event(self, evt: AppEvent) -> None:
+        match evt:
+            case events.BrowsePrevious():
+                if self.browse_session:
+                    for i in range(evt.count):
+                        self.browse_session.up()
+                    self.application.invalidate()
+            case events.BrowseNext():
+                if self.browse_session:
+                    for i in range(evt.count):
+                        self.browse_session.down()
+                    self.application.invalidate()
+            case events.BrowseEnter():
+                if self.browse_session:
+                    await self.browse_session.confirm()
+                    self.browse_session = None
+            case events.BrowseBack():
+                self.browse_session = None
+
+
+class Jog(ApplicationAsyncCmdClientApp[Interface]):
     """DJ Jog console input."""
+
+    interface_class = Interface
 
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
         self.mixer = Mixer(self.restim)
-        self.restim_control = RestimControl(
-            name="restim control", hub=self, mixer=self.mixer
-        )
+        self.synths = {
+            "left": StimSynth(
+                name="left stim synth", deck="left", hub=self, mixer=self.mixer
+            ),
+            "right": StimSynth(
+                name="right stim synth",
+                deck="right",
+                hub=self,
+                mixer=self.mixer,
+            ),
+        }
         self.jack = JackClient(self.name, log=self.log)
         self.midi_input = MIDIInput("FLX4 inbound", connect_all_ports=False)
         self.midi_output = MIDIOutput("FLX4 LED control")
@@ -63,9 +172,33 @@ class Jog(ApplicationAsyncCmdClientApp):
                     self.log.info(
                         "MIDI event %d/%d: %s", idx, len(evt.messages), msg
                     )
-            case events.DJ():
-                if not await self.restim_control.on_event(evt):
-                    self.log.info("unhandled deck event %s", evt)
+            case events.Browse():
+                await self.interface.on_event(evt)
+            case events.Deck():
+                match evt:
+                    case events.LoadEffect():
+                        # Close an existing session
+                        if (
+                            old_session := self.interface.browse_session
+                        ) is not None:
+                            self.interface.browse_session = None
+
+                        if old_session is None or old_session.deck != evt.deck:
+                            # TODO: if shift, browse deck setups instead
+                            self.interface.browse_session = BrowseEffectBank(
+                                self.main_event_queue, deck=evt.deck
+                            )
+                        self.interface.application.invalidate()
+                    case _:
+                        synth = self.synths[evt.deck]
+                        if not await synth.on_event(evt):
+                            self.log.info("unhandled deck event %s", evt)
+            case BrowseSessionConfirmEvent():
+                logging.info(
+                    "Browse confirm %s %s",
+                    evt.session.deck,
+                    evt.session.current_value,
+                )
             case _:
                 await super().main_process_event(evt)
 
@@ -74,7 +207,7 @@ class Jog(ApplicationAsyncCmdClientApp):
         flx4 = FLX4(
             queue=self.main_event_queue,
             loop=asyncio.get_running_loop(),
-            vmeter_source=self.restim_control,
+            vmeter_sources=self.synths,
         )
         self.midi_input.add_handler(flx4)
         INPUT_PORT_NAME = "DDJ-FLX4 MIDI 1 (capture)"
@@ -91,7 +224,8 @@ class Jog(ApplicationAsyncCmdClientApp):
         await self.add_component(self.restim)
         await self.restim.wait_connected()
         await self.mixer.start()
-        await self.add_component(self.restim_control)
+        await self.add_component(self.synths["left"])
+        await self.add_component(self.synths["right"])
 
     @override
     async def main_welcome_user(self) -> None:
