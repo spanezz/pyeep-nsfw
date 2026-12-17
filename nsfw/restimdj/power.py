@@ -50,6 +50,30 @@ class EffectBase(Effect[float], abc.ABC):
             "%s: set power modulation depth to %.2f", self.name, value
         )
 
+    @override
+    async def set_phase_hold(self, hold: bool) -> None:
+        pass
+
+    @override
+    async def phase_stop(self) -> None:
+        pass
+
+    @override
+    async def phase_save(self) -> None:
+        pass
+
+    @override
+    async def phase_restore(self) -> None:
+        pass
+
+    @override
+    async def phase_speed_change(self, value: int) -> None:
+        pass
+
+    @override
+    async def phase_speed_change2(self, value: int, shift: bool) -> None:
+        pass
+
 
 class ConstEffect(EffectBase):
     """Constant value."""

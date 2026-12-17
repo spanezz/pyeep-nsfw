@@ -44,10 +44,14 @@ class DeckOutput:
     def __init__(self, mixer: Mixer, name: str) -> None:
         self.name = name
         self.mixer = mixer
+        self.pause: bool = False
         self.base_volume: float = 0.0
         self.last_alpha: float | None = None
         self.last_beta: float | None = None
         self.last_volume: float | None = None
+
+    async def set_pause(self, pause: bool) -> None:
+        self.pause = pause
 
     async def set_alpha_beta(self, alpha: float, beta: float) -> None:
         if alpha == self.last_alpha and beta == self.last_beta:
@@ -58,7 +62,10 @@ class DeckOutput:
 
     async def set_power(self, power: float) -> None:
         """Power oscillates betweewn -1 and 1."""
-        volume = numpy.clip(self.base_volume * (1 + power) / 2, 0, 1)
+        if self.pause:
+            volume = 0
+        else:
+            volume = numpy.clip(self.base_volume * (1 + power) / 2, 0, 1)
         if volume == self.last_volume:
             return
         self.last_volume = volume

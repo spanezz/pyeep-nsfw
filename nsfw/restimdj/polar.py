@@ -103,9 +103,6 @@ class EffectBase(Effect[PolarPos], abc.ABC):
     def set_phi(self, phi: float) -> None:
         self.pacc.set(phi)
 
-    def set_hold(self, hold: bool) -> None:
-        self.hold = hold
-
     @override
     async def set_pause(self, pause: bool) -> None:
         self.pause = pause
@@ -122,6 +119,24 @@ class EffectBase(Effect[PolarPos], abc.ABC):
 
     def set_r(self, r: float) -> None:
         self.r = r
+
+    @override
+    async def set_phase_hold(self, hold: bool) -> None:
+        self.hold = hold
+
+    @override
+    async def phase_stop(self) -> None:
+        self.freq = 0
+
+    @override
+    async def phase_save(self) -> None:
+        self.cue_phi = self.phi
+        self.log.info("angle saved for cue button")
+
+    @override
+    async def phase_restore(self) -> None:
+        self.set_phi(self.cue_phi)
+        self.log.info("angle restored by cue button")
 
     @abc.abstractmethod
     def make_value(self) -> PolarPos:
@@ -151,6 +166,17 @@ class CircleEffect(EffectBase):
     """Move along a circle."""
 
     @override
+    async def phase_speed_change(self, value: int) -> None:
+        self.set_phi(self.phi + value / 720 * 2 * math.pi)
+
+    @override
+    async def phase_speed_change2(self, value: int, shift: bool) -> None:
+        if shift:
+            self.r = numpy.clip(self.r + value / 360, 0, 1)
+        else:
+            self.freq += value / 720
+
+    @override
     def make_value(self) -> PolarPos:
         return PolarPos(self.pacc.phase, self.r)
 
@@ -167,6 +193,19 @@ class RadiusEffect(EffectBase):
     ) -> None:
         super().__init__(bank=bank, name=name, freq=freq, r=r)
         self.angle: float = math.pi / 2
+
+    @override
+    async def phase_speed_change(self, value: int) -> None:
+        pass
+
+    @override
+    async def phase_speed_change2(self, value: int, shift: bool) -> None:
+        if shift:
+            self.angle += value / 720
+        else:
+            self.freq += value / 720
+            if self.freq < 0:
+                self.freq = 0
 
     @override
     def make_value(self) -> PolarPos:

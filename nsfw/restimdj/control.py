@@ -44,6 +44,7 @@ class RestimControl(PublicComponent):
     async def set_pause(self, on: bool) -> None:
         """Set pause state."""
         self.pause = on
+        await self.output.set_pause(on)
         for effect in self.effects.values():
             await effect.set_pause(on)
         self.log.info("Pause state: %s", self.pause)
@@ -88,6 +89,30 @@ class RestimControl(PublicComponent):
             case events.Volume():
                 self.log.info("Set volume to %f", evt.value)
                 self.output.base_volume = evt.value
+                handled = True
+            case events.PhaseHold():
+                for effect in self.effects.values():
+                    await effect.set_phase_hold(evt.value)
+                handled = True
+            case events.PhaseStop():
+                for effect in self.effects.values():
+                    await effect.phase_stop()
+                handled = True
+            case events.PhaseSave():
+                for effect in self.effects.values():
+                    await effect.phase_save()
+                handled = True
+            case events.PhaseRestore():
+                for effect in self.effects.values():
+                    await effect.phase_restore()
+                handled = True
+            case events.PhaseSpeedChange():
+                for effect in self.effects.values():
+                    await effect.phase_speed_change(evt.value)
+                handled = True
+            case events.PhaseSpeedChange2():
+                for effect in self.effects.values():
+                    await effect.phase_speed_change2(evt.value, evt.shift)
                 handled = True
             case events.DeckValue():
                 match evt.name:
@@ -140,9 +165,5 @@ class RestimControl(PublicComponent):
                     #         evt.value,
                     #     )
                     #     await self.restim.send_tcode_pulse_rise_time(value)
-
-        # if not handled:
-        #    for effects in self.effect_banks.values():
-        #        handled = await effects.on_event(evt) or handled
 
         return handled

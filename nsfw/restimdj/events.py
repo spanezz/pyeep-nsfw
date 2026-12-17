@@ -145,6 +145,72 @@ class EffectStop(Deck):
         return f"effect_start:{self.deck}:{self.key}"
 
 
+class PhaseHold(Deck):
+    """Put frequency shifts on hold."""
+
+    def __init__(self, *, deck: str, value: bool) -> None:
+        super().__init__(deck=deck)
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return f"effects_phase_hold:{self.deck}:{self.value!r}"
+
+
+class PhaseStop(Deck):
+    """Stop frequency shifts."""
+
+    @override
+    def __str__(self) -> str:
+        return f"effects_phase_stop:{self.deck}"
+
+
+class PhaseSave(Deck):
+    """Save the current phase."""
+
+    @override
+    def __str__(self) -> str:
+        return f"effects_phase_save:{self.deck}"
+
+
+class PhaseRestore(Deck):
+    """Restore the last saved phase."""
+
+    @override
+    def __str__(self) -> str:
+        return f"effects_phase_restore:{self.deck}"
+
+
+class PhaseSpeedChange(Deck):
+    """Accelerate/slow the phase change speed."""
+
+    def __init__(self, *, deck: str, value: int) -> None:
+        super().__init__(deck=deck)
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return f"effects_phase_speed_change:{self.deck}:{self.value}"
+
+
+class PhaseSpeedChange2(Deck):
+    """Accelerate/slow the phase change speed (jog wheel side)."""
+
+    # TODO: be more specific once the synth model evolves
+
+    def __init__(self, *, deck: str, value: int, shift: bool) -> None:
+        super().__init__(deck=deck)
+        self.value = value
+        self.shift = shift
+
+    @override
+    def __str__(self) -> str:
+        return (
+            f"effects_phase_speed_change2:{self.deck}"
+            f":{self.value}:{self.shift!r}"
+        )
+
+
 class EffectsTempo(Deck):
     """Set the tempo for a set of effects."""
 

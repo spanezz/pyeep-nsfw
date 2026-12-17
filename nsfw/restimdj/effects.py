@@ -33,6 +33,30 @@ class Effect[T](Animation[T], abc.ABC):
     async def set_gain(self, value: float) -> None:
         """Set the gain for this effect."""
 
+    @abc.abstractmethod
+    async def set_phase_hold(self, hold: bool) -> None:
+        """Hold/release phase shifts."""
+
+    @abc.abstractmethod
+    async def phase_stop(self) -> None:
+        """Stop phase shifts."""
+
+    @abc.abstractmethod
+    async def phase_save(self) -> None:
+        """Save the current phase."""
+
+    @abc.abstractmethod
+    async def phase_restore(self) -> None:
+        """Restore the last saved phase."""
+
+    @abc.abstractmethod
+    async def phase_speed_change(self, value: int) -> None:
+        """Change the phase speed."""
+
+    @abc.abstractmethod
+    async def phase_speed_change2(self, value: int, shift: bool) -> None:
+        """Change the phase speed."""
+
     @override
     def __str__(self) -> str:
         return self.name

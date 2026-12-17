@@ -1,7 +1,7 @@
 import abc
 import logging
 import asyncio
-from typing import override, Protocol
+from typing import override, Protocol, Any
 from collections import defaultdict
 
 import mido
@@ -20,7 +20,14 @@ class VmeterSource(Protocol):
         """Return the last known volume value."""
 
 
-class NoteConsumer(abc.ABC):
+class FLX4Widget:
+    """Handler for a FLX4 button, pot, slider, and so on."""
+
+    def __init__(self, *, flx4: "FLX4") -> None:
+        self.flx4 = flx4
+
+
+class NoteConsumer(FLX4Widget, abc.ABC):
     """Interface for reacting to MIDI note events."""
 
     @abc.abstractmethod
@@ -29,16 +36,8 @@ class NoteConsumer(abc.ABC):
     ) -> list[AppEvent] | None:
         """Handle a note on/off event."""
 
-    @abc.abstractmethod
-    def channels(self) -> list[int]:
-        """List channels associated to this consumer."""
 
-    @abc.abstractmethod
-    def notes(self) -> list[int]:
-        """List notes associated to this consumer."""
-
-
-class ControlConsumer(abc.ABC):
+class ControlConsumer(FLX4Widget, abc.ABC):
     """Interface for reacting to MIDI control change events."""
 
     @abc.abstractmethod
@@ -47,27 +46,16 @@ class ControlConsumer(abc.ABC):
     ) -> list[AppEvent] | None:
         """Handle a midi control_change event."""
 
-    @abc.abstractmethod
-    def channels(self) -> list[int]:
-        """List channels associated to this consumer."""
-
-    @abc.abstractmethod
-    def controls(self) -> list[int]:
-        """List controls associated to this consumer."""
-
 
 class Value16(ControlConsumer, abc.ABC):
-    def __init__(
-        self,
-        name: str,
-        channel: int,
-        control: int,
-        # ref: int | None = None,
-    ) -> None:
-        self.name = name
-        self.channel = channel
+    """Base for controls sending 16bit values."""
+
+    def __init__(self, *, flx4: "FLX4", channel: int, control: int) -> None:
+        super().__init__(flx4=flx4)
         self.control = control
         self.hi = 0
+        flx4.add_control_consumer(self, channel, control)
+        flx4.add_control_consumer(self, channel, control + 32)
 
     @override
     def on_control(
@@ -85,27 +73,29 @@ class Value16(ControlConsumer, abc.ABC):
     def make_event(self, raw: int) -> events.DJ:
         """Create the event from the full 16bit pot value."""
 
-    @override
-    def channels(self) -> list[int]:
-        return [self.channel]
 
-    @override
-    def controls(self) -> list[int]:
-        return [self.control, self.control + 32]
+class DeckWidget(FLX4Widget):
+    """Handler for a control on one deck of a FLX4."""
 
-
-class EffectsControl:
-    def __init__(self, deck: "Deck") -> None:
+    def __init__(self, *, deck: "Deck", **kwargs: Any) -> None:
+        super().__init__(flx4=deck.flx4, **kwargs)
         self.deck = deck
+
+
+class DeckValue16(DeckWidget, Value16, abc.ABC):
+    """Base for deck controls sending 16bit values."""
+
+
+class EffectsControlWidget(DeckWidget):
+    """Handler for a control that targets active effects."""
 
     def active_keys(self) -> list[str]:
         return [pad.key for pad in self.deck.active_tab.pads if pad.active]
 
 
-class Tempo(Value16, EffectsControl):
-    def __init__(self, deck: "Deck") -> None:
-        Value16.__init__(self, "tempo", deck.idx, 0)
-        EffectsControl.__init__(self, deck)
+class Tempo(EffectsControlWidget, DeckValue16):
+    def __init__(self, *, deck: "Deck") -> None:
+        super().__init__(deck=deck, channel=deck.idx, control=0)
 
     @override
     def make_event(self, raw: int) -> events.DJ:
@@ -115,10 +105,9 @@ class Tempo(Value16, EffectsControl):
         )
 
 
-class Trim(Value16, EffectsControl):
+class Trim(EffectsControlWidget, DeckValue16):
     def __init__(self, deck: "Deck") -> None:
-        Value16.__init__(self, "trim", deck.idx, 4)
-        EffectsControl.__init__(self, deck)
+        super().__init__(deck=deck, channel=deck.idx, control=4)
 
     @override
     def make_event(self, raw: int) -> events.DJ:
@@ -128,10 +117,9 @@ class Trim(Value16, EffectsControl):
         )
 
 
-class Volume(Value16):
+class Volume(DeckValue16):
     def __init__(self, deck: "Deck") -> None:
-        super().__init__("volume", deck.idx, 19)
-        self.deck = deck
+        super().__init__(deck=deck, channel=deck.idx, control=19)
 
     @override
     def make_event(self, raw: int) -> events.DJ:
@@ -139,10 +127,10 @@ class Volume(Value16):
         return events.Volume(deck=self.deck.name, value=value)
 
 
-class PitchPot(Value16):
+class PitchPot(DeckValue16):
     def __init__(self, deck: "Deck", name: str, control: int) -> None:
-        super().__init__(name, deck.idx, control)
-        self.deck = deck
+        super().__init__(deck=deck, channel=deck.idx, control=control)
+        self.name = name
 
     @override
     def make_event(self, raw: int) -> events.DJ:
@@ -152,16 +140,15 @@ class PitchPot(Value16):
         )
 
 
-class CFX(Value16):
+class CFX(DeckValue16):
     def __init__(self, deck: "Deck") -> None:
-        super().__init__("cfx", 6, 23 + deck.idx)
-        self.deck = deck
+        super().__init__(deck=deck, channel=6, control=23 + deck.idx)
 
     @override
     def make_event(self, raw: int) -> events.DJ:
         value = (raw - 8192) / 8192.0
         return events.DeckValueRelative(
-            deck=self.deck.name, name=self.name, value=value
+            deck=self.deck.name, name="cfx", value=value
         )
 
 
@@ -177,25 +164,21 @@ class DeckButton(NoteConsumer):
         self.name = name
         self.channel = channel
         self.note = note
-
-    @override
-    def channels(self) -> list[int]:
-        return [self.channel]
+        self.deck.flx4.add_note_consumer(self, channel, note)
 
     def event(self, on: bool) -> None:
         """Hook to trigger extra action on press/release."""
         pass
+
+    def make_events(self, on: bool) -> list[AppEvent]:
+        return [events.DeckButton(deck=self.deck.name, name=self.name, on=on)]
 
     @override
     def on_note(
         self, channel: int, note: int, on: bool
     ) -> list[AppEvent] | None:
         self.event(on)
-        return [events.DeckButton(deck=self.deck.name, name=self.name, on=on)]
-
-    @override
-    def notes(self) -> list[int]:
-        return [self.note]
+        return self.make_events(on)
 
 
 class ShiftButton(DeckButton):
@@ -209,17 +192,14 @@ class PlayPauseButton(DeckButton):
         self,
         deck: "Deck",
     ) -> None:
-        self.deck = deck
-        self.name = "play/pause"
-        self.channel = deck.idx
+        super().__init__(deck, name="play/pause", channel=deck.idx, note=11)
         self.paused: bool = False
         self.just_paused: bool = False
+        # Also react to the shifted button
+        self.deck.flx4.add_note_consumer(self, deck.idx, 14)
 
     @override
-    def channels(self) -> list[int]:
-        return [self.channel]
-
-    def make_events(self) -> list[AppEvent]:
+    def make_events(self, on: bool) -> list[AppEvent]:
         return [events.Pause(deck=self.deck.name, paused=self.paused)]
 
     @override
@@ -229,26 +209,104 @@ class PlayPauseButton(DeckButton):
         shift = note == 14
         if shift:
             self.paused = not self.paused
-            return self.make_events()
+            return self.make_events(on)
 
         if on:
             if not self.paused:
                 self.paused = True
                 self.just_paused = True
-                return self.make_events()
+                return self.make_events(on)
         else:
             if self.paused:
                 if self.just_paused:
                     self.just_paused = False
                 else:
                     self.paused = False
-                    return self.make_events()
+                    return self.make_events(on)
 
         return []
 
+
+class CueButton(DeckButton):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__(deck, name="cue", channel=deck.idx, note=12)
+
     @override
-    def notes(self) -> list[int]:
-        return [11, 14]
+    def make_events(self, on: bool) -> list[AppEvent]:
+        if on:
+            return []
+        else:
+            return [events.PhaseRestore(deck=self.deck.name)]
+
+
+class ShiftCueButton(DeckButton):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__(deck, name="shift cue", channel=deck.idx, note=72)
+
+    @override
+    def make_events(self, on: bool) -> list[AppEvent]:
+        if on:
+            return [events.PhaseSave(deck=self.deck.name)]
+        else:
+            return []
+
+
+class LoadButton(DeckButton):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__(
+            deck, name="load", channel=6, note=70 if deck.idx == 0 else 71
+        )
+
+
+class ShiftLoadButton(DeckButton):
+    def __init__(self, deck: "Deck") -> None:
+        super().__init__(
+            deck,
+            name="shift load",
+            channel=6,
+            note=104 if deck.idx == 0 else 122,
+        )
+
+
+class Browse(ControlConsumer, NoteConsumer, FLX4Widget):
+    """Browse knob/button."""
+
+    def __init__(self, *, flx4: "FLX4") -> None:
+        super().__init__(flx4=flx4)
+        flx4.add_control_consumer(self, 6, 64)  # Rotate, normal
+        flx4.add_control_consumer(self, 6, 100)  # Rotate, shifted
+        flx4.add_note_consumer(self, 6, 65)  # Press, normal
+        flx4.add_note_consumer(self, 6, 66)  # Press, shifted
+
+    @override
+    def on_note(
+        self, channel: int, note: int, on: bool
+    ) -> list[AppEvent] | None:
+        match note:
+            case 65:
+                logging.info("browse press %r", on)
+                return []
+            case 66:
+                logging.info("browse shift-press %r", on)
+                return []
+        return None
+
+    @override
+    def on_control(
+        self, channel: int, control: int, value: int
+    ) -> list[AppEvent] | None:
+        if value < 64:
+            delta = value
+        else:
+            delta = -(0x7F - value + 1)
+        match control:
+            case 64:
+                logging.info("browse rotate %d", delta)
+                return []
+            case 100:
+                logging.info("browse shift-rotate %d", delta)
+                return []
+        return None
 
 
 class PerformancePadTab(NoteConsumer):
@@ -278,20 +336,11 @@ class PerformancePadTab(NoteConsumer):
         self.tabidx = tabidx
         self.channel = deck.idx
         self.note = self.MIDI_NOTES[tabidx]
-        deck.flx4.add_note_consumer(self)
+        deck.flx4.add_note_consumer(self, self.channel, self.note)
         self.pads: list["PerformancePad"] = []
         for padidx in range(8):
             pad = PerformancePad(self, padidx)
             self.pads.append(pad)
-            deck.flx4.add_note_consumer(pad)
-
-    @override
-    def channels(self) -> list[int]:
-        return [self.channel]
-
-    @override
-    def notes(self) -> list[int]:
-        return [self.note]
 
     @override
     def on_note(
@@ -363,6 +412,8 @@ class PerformancePad(NoteConsumer):
         self.active: bool = False
         # True if the shifted pad is also active
         self.selected: bool = False
+        tab.deck.flx4.add_note_consumer(self, self.base_channel, self.note)
+        tab.deck.flx4.add_note_consumer(self, self.base_channel + 1, self.note)
 
     def toggle_active(self) -> None:
         self.active = not self.active
@@ -413,55 +464,41 @@ class PerformancePad(NoteConsumer):
         byte0 = 0x97 + int(shift) + self.tab.deck.idx * 2
         self.tab.deck.flx4.set_led((byte0, self.note), on)
 
-    @override
-    def channels(self) -> list[int]:
-        base = self.base_channel
-        return [base, base + 1]
 
-    @override
-    def notes(self) -> list[int]:
-        return [self.note]
-
-
-class JogDial(ControlConsumer, NoteConsumer):
+class JogDial(DeckWidget, ControlConsumer, NoteConsumer):
     def __init__(self, deck: "Deck", channel: int) -> None:
-        self.deck = deck
+        super().__init__(deck=deck)
         self.channel = channel
         #: True if held
         self.held: bool = False
+        self.deck.flx4.add_control_consumer(self, self.channel, 33)
+        self.deck.flx4.add_control_consumer(self, self.channel, 34)
+        self.deck.flx4.add_control_consumer(self, self.channel, 41)
+        self.deck.flx4.add_note_consumer(self, self.channel, 54)
+        self.deck.flx4.add_note_consumer(self, self.channel, 103)
 
     @override
     def on_control(
         self, channel: int, control: int, value: int
     ) -> list[AppEvent] | None:
         match control:
-            case 33:
+            case 33:  # Side rotation
                 return [
-                    events.JogDial(
+                    events.PhaseSpeedChange2(
                         deck=self.deck.name,
-                        name="side",
                         value=self.delta(value),
                         shift=self.deck.shift,
                     )
                 ]
-            case 34 | 41:
+            case 34 | 41:  # Top rotation (41=shifted)
+                # Shift is currently ignored
                 return [
-                    events.JogDial(
+                    events.PhaseSpeedChange(
                         deck=self.deck.name,
-                        name="top",
                         value=self.delta(value),
-                        shift=False,
                     )
                 ]
         return None
-
-    @override
-    def channels(self) -> list[int]:
-        return [self.channel]
-
-    @override
-    def controls(self) -> list[int]:
-        return [33, 34, 41]
 
     @override
     def on_note(
@@ -470,23 +507,14 @@ class JogDial(ControlConsumer, NoteConsumer):
         match note:
             case 54:
                 self.held = on
-                return [
-                    events.JogDialTouch(
-                        deck=self.deck.name, touch=on, shift=False
-                    )
-                ]
+                return [events.PhaseHold(deck=self.deck.name, value=on)]
             case 103:
                 self.held = on
-                return [
-                    events.JogDialTouch(
-                        deck=self.deck.name, touch=on, shift=True
-                    )
-                ]
+                if on:
+                    return [events.PhaseStop(deck=self.deck.name)]
+                else:
+                    return []
         return None
-
-    @override
-    def notes(self) -> list[int]:
-        return [54, 103]
 
     def delta(self, value: int) -> int:
         if value <= 0x3F:
@@ -496,57 +524,6 @@ class JogDial(ControlConsumer, NoteConsumer):
         else:
             return 0
 
-    # TODO: currently unhandled
-    # @override
-    # async def on_event(self, evt: events.Deck) -> bool:
-    #     match evt:
-    #         case events.JogDialTouch():
-    #             self.set_hold(evt.touch)
-    #             if evt.shift:
-    #                 self.freq = 0.0
-    #             return True
-    #         case events.JogDial():
-    #             self.jog_dial_command(evt.name, evt.value, evt.shift)
-    #             return True
-    #         case events.DeckButton():
-    #             match evt.name:
-    #                 case "shift cue":
-    #                     if evt.on:
-    #                         self.cue_phi = self.phi
-    #                         self.log.info("angle saved for cue button")
-    #                     return True
-    #                 case "cue":
-    #                     if evt.on:
-    #                         self.set_phi(self.cue_phi)
-    #                         self.log.info("angle restored by cue button")
-    #                     return True
-    #     return False
-
-    # Circle
-    # def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
-    #     match name:
-    #         case "side":
-    #             if shift:
-    #                 self.r = numpy.clip(self.r + value / 360, 0, 1)
-    #             else:
-    #                 self.freq += value / 720
-    #         case "top":
-    #             self.set_phi(self.phi + value / 720 * 2 * math.pi)
-
-    # Radius
-    # @override
-    # def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
-    #     match name:
-    #         case "side":
-    #             if shift:
-    #                 self.angle += value / 720
-    #             else:
-    #                 self.freq += value / 720
-    #                 if self.freq < 0:
-    #                     self.freq = 0
-    #             return
-    #     super().jog_dial_command(name, value, shift)
-
 
 class Deck:
     def __init__(self, flx4: "FLX4", name: str, idx: int) -> None:
@@ -555,12 +532,11 @@ class Deck:
         self.idx = idx
         self.jog_dial = JogDial(self, idx)
         self.shift: bool = False
-        flx4.add_control_consumer(self.jog_dial)
-        flx4.add_note_consumer(self.jog_dial)
-        flx4.add_control_consumer(Volume(self))
-        flx4.add_control_consumer(PitchPot(self, "hi", 7))
-        flx4.add_control_consumer(PitchPot(self, "mid", 11))
-        flx4.add_control_consumer(PitchPot(self, "low", 15))
+        self.volume = Volume(self)
+        self.pot_hi = PitchPot(self, "hi", 7)
+        self.pot_mid = PitchPot(self, "mid", 11)
+        self.pot_low = PitchPot(self, "low", 15)
+        self.pot_cfx = CFX(self)
 
         # Initialize performance pads
         self.tabs: list[PerformancePadTab] = [
@@ -572,14 +548,15 @@ class Deck:
         self.active_tab: PerformancePadTab = self.tabs[0]
 
         # Controls that work on the selected pads in the current tab
-        flx4.add_control_consumer(Tempo(self))
-        flx4.add_control_consumer(Trim(self))
+        self.slider_tempo = Tempo(deck=self)
+        self.slider_trim = Trim(deck=self)
 
-        flx4.add_note_consumer(ShiftButton(self, "shift", idx, 63))
-        flx4.add_note_consumer(DeckButton(self, "cue", idx, 12))
-        flx4.add_note_consumer(DeckButton(self, "shift cue", idx, 72))
-        flx4.add_note_consumer(PlayPauseButton(self))
-        flx4.add_control_consumer(CFX(self))
+        self.btn_shift = ShiftButton(self, "shift", idx, 63)
+        self.btn_cue = CueButton(deck=self)
+        self.btn_shift_cue = ShiftCueButton(deck=self)
+        self.btn_playpause = PlayPauseButton(deck=self)
+        self.btn_load = LoadButton(deck=self)
+        self.btn_shift_load = ShiftLoadButton(deck=self)
 
     @override
     def __str__(self) -> str:
@@ -624,17 +601,18 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         )
         self.deck0 = Deck(self, "left", 0)
         self.deck1 = Deck(self, "right", 1)
+        self.browse = Browse(flx4=self)
         self.at_start: bool = True
 
-    def add_control_consumer(self, consumer: ControlConsumer) -> None:
-        for channel in consumer.channels():
-            for control in consumer.controls():
-                self.control_consumers[channel][control] = consumer
+    def add_control_consumer(
+        self, consumer: ControlConsumer, channel: int, control: int
+    ) -> None:
+        self.control_consumers[channel][control] = consumer
 
-    def add_note_consumer(self, consumer: NoteConsumer) -> None:
-        for channel in consumer.channels():
-            for note in consumer.notes():
-                self.note_consumers[channel][note] = consumer
+    def add_note_consumer(
+        self, consumer: NoteConsumer, channel: int, note: int
+    ) -> None:
+        self.note_consumers[channel][note] = consumer
 
     def clear_leds(self) -> None:
         self.deck0.clear_leds()
