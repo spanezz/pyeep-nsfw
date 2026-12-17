@@ -58,6 +58,13 @@ class DeckValueAbsolute(DeckValue):
     """A value from a deck pot or slider, ranging from 0 to 1."""
 
 
+class Volume(DeckValueAbsolute):
+    """A new volume value."""
+
+    def __init__(self, *, deck: str, value: float) -> None:
+        super().__init__(deck=deck, name="volume", value=value)
+
+
 class JogDial(Deck):
     def __init__(
         self, *, deck: str, name: str, value: int, shift: bool

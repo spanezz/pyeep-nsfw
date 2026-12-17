@@ -136,9 +136,7 @@ class Volume(Value16):
     @override
     def make_event(self, raw: int) -> events.DJ:
         value = raw / 16384.0
-        return events.DeckValueAbsolute(
-            deck=self.deck.name, name=self.name, value=value
-        )
+        return events.Volume(deck=self.deck.name, value=value)
 
 
 class PitchPot(Value16):
@@ -497,6 +495,57 @@ class JogDial(ControlConsumer, NoteConsumer):
             return value - 0x41 + 1
         else:
             return 0
+
+    # TODO: currently unhandled
+    # @override
+    # async def on_event(self, evt: events.Deck) -> bool:
+    #     match evt:
+    #         case events.JogDialTouch():
+    #             self.set_hold(evt.touch)
+    #             if evt.shift:
+    #                 self.freq = 0.0
+    #             return True
+    #         case events.JogDial():
+    #             self.jog_dial_command(evt.name, evt.value, evt.shift)
+    #             return True
+    #         case events.DeckButton():
+    #             match evt.name:
+    #                 case "shift cue":
+    #                     if evt.on:
+    #                         self.cue_phi = self.phi
+    #                         self.log.info("angle saved for cue button")
+    #                     return True
+    #                 case "cue":
+    #                     if evt.on:
+    #                         self.set_phi(self.cue_phi)
+    #                         self.log.info("angle restored by cue button")
+    #                     return True
+    #     return False
+
+    # Circle
+    # def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
+    #     match name:
+    #         case "side":
+    #             if shift:
+    #                 self.r = numpy.clip(self.r + value / 360, 0, 1)
+    #             else:
+    #                 self.freq += value / 720
+    #         case "top":
+    #             self.set_phi(self.phi + value / 720 * 2 * math.pi)
+
+    # Radius
+    # @override
+    # def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
+    #     match name:
+    #         case "side":
+    #             if shift:
+    #                 self.angle += value / 720
+    #             else:
+    #                 self.freq += value / 720
+    #                 if self.freq < 0:
+    #                     self.freq = 0
+    #             return
+    #     super().jog_dial_command(name, value, shift)
 
 
 class Deck:

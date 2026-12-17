@@ -146,42 +146,6 @@ class EffectBase(Effect[PolarPos], abc.ABC):
         finally:
             self.last_time_ns = time_ns
 
-    def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
-        match name:
-            case "side":
-                if shift:
-                    self.r = numpy.clip(self.r + value / 360, 0, 1)
-                else:
-                    self.freq += value / 720
-            case "top":
-                self.set_phi(self.phi + value / 720 * 2 * math.pi)
-
-    # TODO: currently unhandled
-    # @override
-    # async def on_event(self, evt: events.Deck) -> bool:
-    #     match evt:
-    #         case events.JogDialTouch():
-    #             self.set_hold(evt.touch)
-    #             if evt.shift:
-    #                 self.freq = 0.0
-    #             return True
-    #         case events.JogDial():
-    #             self.jog_dial_command(evt.name, evt.value, evt.shift)
-    #             return True
-    #         case events.DeckButton():
-    #             match evt.name:
-    #                 case "shift cue":
-    #                     if evt.on:
-    #                         self.cue_phi = self.phi
-    #                         self.log.info("angle saved for cue button")
-    #                     return True
-    #                 case "cue":
-    #                     if evt.on:
-    #                         self.set_phi(self.cue_phi)
-    #                         self.log.info("angle restored by cue button")
-    #                     return True
-    #     return False
-
 
 class CircleEffect(EffectBase):
     """Move along a circle."""
@@ -189,25 +153,6 @@ class CircleEffect(EffectBase):
     @override
     def make_value(self) -> PolarPos:
         return PolarPos(self.pacc.phase, self.r)
-
-    @override
-    def value(self, time_ns: int) -> PolarPos | None:
-        if self.stop_requested:
-            return None
-        try:
-            if self.last_time_ns is None:
-                return self.make_value()
-
-            if self.hold or self.pause:
-                return self.make_value()
-
-            # Time elapsed since the last call, in nanoseconds
-            elapsed = time_ns - self.last_time_ns
-            frames = int(round(elapsed * POLAR_FRAME_RATE / 1_000_000_000))
-            self.pacc.advance(frames, self.freq)
-            return self.make_value()
-        finally:
-            self.last_time_ns = time_ns
 
 
 class RadiusEffect(EffectBase):
@@ -222,19 +167,6 @@ class RadiusEffect(EffectBase):
     ) -> None:
         super().__init__(bank=bank, name=name, freq=freq, r=r)
         self.angle: float = math.pi / 2
-
-    @override
-    def jog_dial_command(self, name: str, value: int, shift: bool) -> None:
-        match name:
-            case "side":
-                if shift:
-                    self.angle += value / 720
-                else:
-                    self.freq += value / 720
-                    if self.freq < 0:
-                        self.freq = 0
-                return
-        super().jog_dial_command(name, value, shift)
 
     @override
     def make_value(self) -> PolarPos:
@@ -263,9 +195,3 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
         async for val in self.animator.values():
             alpha, beta = val.to_coords()
             await self.output.set_alpha_beta(alpha, beta)
-
-    # @override
-    # async def on_event(self, evt: events.Deck) -> bool:
-    #     if await super().on_event(evt):
-    #         return True
-    #     return await self.on_animation_event(evt)

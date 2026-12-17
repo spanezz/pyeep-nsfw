@@ -4,13 +4,9 @@ import math
 from functools import partial
 from typing import override, Callable
 
-import numpy
-
-from pyeep.models.animation import Animation
 from pyeep.animator import PowerAnimator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
-from . import events
 from .effects import Effect, EffectsBank
 from .restim import DeckOutput
 
@@ -18,22 +14,12 @@ from .restim import DeckOutput
 POWER_FRAME_RATE = 500
 
 
-class BaseVolumeAnimation(Animation[float]):
-    """Constant base value for volume."""
-
-    def __init__(self, value: float = 0.0) -> None:
-        self.base = value
-
-    @override
-    def value(self, time_ns: int) -> float | None:
-        return self.base
-
-    def set_value(self, value: float) -> None:
-        self.base = value
-
-
 class EffectBase(Effect[float], abc.ABC):
-    """Animation tied to a performance pad."""
+    """
+    Animation tied to a performance pad.
+
+    It modulates a signal that oscillates between -1 and 1.
+    """
 
     CATEGORY = "power"
 
@@ -65,8 +51,28 @@ class EffectBase(Effect[float], abc.ABC):
         )
 
 
-class SquareWaveEffect(EffectBase):
-    """Square wave with the given frequency, from -depth to +depth."""
+class ConstEffect(EffectBase):
+    """Constant value."""
+
+    def __init__(
+        self,
+        *,
+        bank: "EffectsBank[float]",
+        name: str,
+    ) -> None:
+        super().__init__(bank=bank, name=name)
+
+    @override
+    def value(self, time_ns: int) -> float | None:
+        if self.stop_requested:
+            return None
+        if self.pause:
+            return 0
+        return self.depth * 2 - 1
+
+
+class PhaseAccumulationEffect(EffectBase):
+    """Base for effects running on a phase accumulation synth."""
 
     def __init__(
         self,
@@ -81,6 +87,10 @@ class SquareWaveEffect(EffectBase):
         self.freq = freq
         self.last_time_ns: int | None = None
 
+    @abc.abstractmethod
+    def power_for_phase(self) -> float:
+        """Compute the power based on the current phase."""
+
     @override
     def value(self, time_ns: int) -> float | None:
         if self.stop_requested:
@@ -94,103 +104,60 @@ class SquareWaveEffect(EffectBase):
             frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
             freq = self.freq(self.freq_scale)
             self.pacc.advance(frames, freq)
-            depth = self.depth
-            return depth * numpy.sign(math.sin(self.pacc.phase)) / 2
+            return self.power_for_phase()
         finally:
             self.last_time_ns = time_ns
 
 
-class SineWaveEffect(EffectBase):
+class SquareWaveEffect(PhaseAccumulationEffect):
     """Square wave with the given frequency, from -depth to +depth."""
 
-    def __init__(
-        self,
-        *,
-        bank: "EffectsBank[float]",
-        name: str,
-        freq: Callable[[float], float] = lambda x: x,
-    ) -> None:
-        super().__init__(bank=bank, name=name)
-        self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
-        #: Modifier function over the base frequency
-        self.freq = freq
-        self.last_time_ns: int | None = None
-
     @override
-    def value(self, time_ns: int) -> float | None:
-        if self.stop_requested:
-            return None
-        try:
-            if self.last_time_ns is None:
-                return 0
-            if self.pause:
-                return 0
-            elapsed = time_ns - self.last_time_ns
-            frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
-            freq = self.freq(self.freq_scale)
-            self.pacc.advance(frames, freq)
-            depth = self.depth
-            return depth * math.sin(self.pacc.phase) / 2
-        finally:
-            self.last_time_ns = time_ns
+    def power_for_phase(self) -> float:
+        if math.sin(self.pacc.phase) >= 0:
+            return self.depth
+        else:
+            return -self.depth
 
 
-class SawWaveEffect(EffectBase):
+class SineWaveEffect(PhaseAccumulationEffect):
     """Square wave with the given frequency, from -depth to +depth."""
 
-    def __init__(
-        self,
-        *,
-        bank: "EffectsBank[float]",
-        name: str,
-        freq: Callable[[float], float] = lambda x: x,
-    ) -> None:
-        super().__init__(bank=bank, name=name)
-        self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
-        #: Modifier function over the base frequency
-        self.freq = freq
-        self.last_time_ns: int | None = None
+    @override
+    def power_for_phase(self) -> float:
+        return self.depth * math.sin(self.pacc.phase)
+
+
+class SawWaveEffect(PhaseAccumulationEffect):
+    """Square wave with the given frequency, from -depth to +depth."""
 
     @override
-    def value(self, time_ns: int) -> float | None:
-        if self.stop_requested:
-            return None
-        try:
-            if self.last_time_ns is None:
-                return 0
-            if self.pause:
-                return 0
-            elapsed = time_ns - self.last_time_ns
-            frames = int(round(elapsed * POWER_FRAME_RATE / 1_000_000_000))
-            freq = self.freq(self.freq_scale)
-            self.pacc.advance(frames, freq)
-            depth = self.depth
-            return depth * self.pacc.phase / (2 * math.pi)
-        finally:
-            self.last_time_ns = time_ns
+    def power_for_phase(self) -> float:
+        return self.depth * self.pacc.phase / (2 * math.pi)
 
 
 class PowerEffectsBank(EffectsBank[float]):
     """Control power animations."""
 
     EFFECTS = {
-        "1": partial(
+        "1": partial(ConstEffect),  # name="const",
+        "2": partial(
             SquareWaveEffect,
             freq=lambda f: 5 + 15 * (f + 1) / 2,
         ),  # name="rumble",
-        "2": partial(
+        "3": partial(
             SquareWaveEffect,
             freq=lambda f: 2 + 3 * (f + 1) / 2,
         ),  # name="pulse",
-        "3": partial(
+        "4": partial(
             SquareWaveEffect,
             freq=lambda f: 0.1 + (f + 1) / 2,
         ),  # name="long zap",
-        "4": partial(
+        "5": partial(
             SineWaveEffect,
             freq=lambda f: 0.1 + (f + 1) / 2,
         ),  # name="wave",
-        "5": partial(
+        "6": partial(
             SawWaveEffect,
             freq=lambda f: 0.1 + (f + 1) / 2,
         ),  # name="wave",
@@ -198,29 +165,12 @@ class PowerEffectsBank(EffectsBank[float]):
 
     def __init__(self, output: DeckOutput) -> None:
         super().__init__(output, "power")
-        #: Base volume
-        self.base = BaseVolumeAnimation()
         #: Volume animator
         self.animator = PowerAnimator(
             "volume", int(1_000_000_000 / POWER_FRAME_RATE)
         )
-        self.animator.add_at_next_tick(self.base)
 
     @override
     async def animation_task(self) -> None:
         async for val in self.animator.values():
-            await self.output.set_volume(val)
-
-    # TODO: currently unhandled
-    # @override
-    # async def on_event(self, evt: events.Deck) -> bool:
-    #     if await super().on_event(evt):
-    #         return True
-    #     match evt:
-    #         case events.DeckValue():
-    #             match evt.name:
-    #                 case "volume":
-    #                     self.log.info("Set volume to %f", evt.value)
-    #                     self.base.set_value(evt.value)
-    #                     return True
-    #     return False
+            await self.output.set_power(val)

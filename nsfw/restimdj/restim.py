@@ -1,6 +1,9 @@
 import csv
 import time as tm
 import datetime as dt
+
+import numpy
+
 from nsfw.restim.restim import Restim
 
 
@@ -41,6 +44,7 @@ class DeckOutput:
     def __init__(self, mixer: Mixer, name: str) -> None:
         self.name = name
         self.mixer = mixer
+        self.base_volume: float = 0.0
         self.last_alpha: float | None = None
         self.last_beta: float | None = None
         self.last_volume: float | None = None
@@ -52,7 +56,9 @@ class DeckOutput:
         self.last_beta = beta
         await self.mixer.set_alpha_beta(alpha, beta)
 
-    async def set_volume(self, volume: float) -> None:
+    async def set_power(self, power: float) -> None:
+        """Power oscillates betweewn -1 and 1."""
+        volume = numpy.clip(self.base_volume * (1 + power) / 2, 0, 1)
         if volume == self.last_volume:
             return
         self.last_volume = volume

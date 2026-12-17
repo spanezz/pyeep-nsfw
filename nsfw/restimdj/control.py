@@ -85,6 +85,10 @@ class RestimControl(PublicComponent):
                     if effect := self.effects.get(key):
                         await effect.set_gain(evt.value)
                 handled = True
+            case events.Volume():
+                self.log.info("Set volume to %f", evt.value)
+                self.output.base_volume = evt.value
+                handled = True
             case events.DeckValue():
                 match evt.name:
                     case "cfx":
