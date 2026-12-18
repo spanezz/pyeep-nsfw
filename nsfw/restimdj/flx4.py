@@ -1,7 +1,7 @@
 import abc
 import logging
 import asyncio
-from typing import override, Protocol, Any
+from typing import override, Protocol, Any, TYPE_CHECKING
 from collections import defaultdict
 
 import mido
@@ -11,6 +11,9 @@ from pyeep.midisynth.jack import MIDIInputHandler, MIDIOutputHandler
 from pyeep.midisynth.messages import MIDIMessage
 
 from . import events
+
+if TYPE_CHECKING:
+    from .stimsynth import StimSynth
 
 
 class VmeterSource(Protocol):
@@ -426,18 +429,50 @@ class PerformancePad(NoteConsumer):
         tab.deck.flx4.add_note_consumer(self, self.base_channel, self.note)
         tab.deck.flx4.add_note_consumer(self, self.base_channel + 1, self.note)
 
-    def toggle_active(self) -> None:
-        self.active = not self.active
-        self.set_led(False, self.active)
-        self.selected = self.active
-        self.set_led(True, self.selected)
+    def slot_exists(self) -> bool:
+        """Check if a slot for this pad exists in the stim synth."""
+        return self.key in self.tab.deck.stim_synth.effect_slots
 
-    def toggle_selected(self) -> bool:
+    def toggle_selected(self) -> None:
+        if not self.slot_exists():
+            return
         if not self.active:
-            return False
+            return
         self.selected = not self.selected
-        self.set_led(True, self.selected)
-        return True
+
+    def toggle_active(self) -> list[AppEvent] | None:
+        if self.active:
+            # If deactivated: stop animation
+            self.active = False
+            self.selected = False
+            return [events.EffectStop(deck=self.tab.deck.name, key=self.key)]
+        elif self.tab.deck.loaded_effect is not None:
+            logging.info(
+                "%s: activating pad with loaded effect %s.",
+                self.key,
+                self.tab.deck.loaded_effect,
+            )
+            # If an effect was just loaded, send EffectSet instead, and
+            # consume the loaded effect name
+            bank, name = self.tab.deck.loaded_effect
+            self.tab.deck.loaded_effect = None
+            self.active = True
+            self.selected = True
+            return [
+                events.EffectSet(
+                    deck=self.tab.deck.name,
+                    key=self.key,
+                    bank=bank,
+                    name=name,
+                )
+            ]
+        elif self.slot_exists():
+            self.active = True
+            self.selected = True
+            return [events.EffectStart(deck=self.tab.deck.name, key=self.key)]
+        else:
+            logging.info("%s: pad does not match an active slot", self.key)
+            return []
 
     @override
     def on_note(
@@ -446,24 +481,17 @@ class PerformancePad(NoteConsumer):
         # React only on button press, ignore release
         if not on:
             return []
-        shift = channel != self.base_channel
-        if shift:
-            self.toggle_selected()
-            # No event needs to be fired for selection toggle
-        else:
-            self.toggle_active()
-            if self.active:
-                # TODO: if an effect was just loaded, send EffectSet instead
-                # If activated: start animation
-                return [
-                    events.EffectStart(deck=self.tab.deck.name, key=self.key)
-                ]
+        try:
+            shift = channel != self.base_channel
+            if shift:
+                # No event needs to be fired for selection toggle
+                self.toggle_selected()
+                return []
             else:
-                # If deactivated: stop animation
-                return [
-                    events.EffectStop(deck=self.tab.deck.name, key=self.key)
-                ]
-        return []
+                return self.toggle_active()
+        finally:
+            self.set_led(False, self.active)
+            self.set_led(True, self.selected)
 
     def set_led(self, shift: bool, on: bool) -> None:
         # This also works
@@ -533,12 +561,18 @@ class JogDial(DeckWidget, ControlConsumer, NoteConsumer):
 
 
 class Deck:
-    def __init__(self, flx4: "FLX4", name: str, idx: int) -> None:
+    def __init__(
+        self, flx4: "FLX4", name: str, idx: int, stim_synth: "StimSynth"
+    ) -> None:
         self.flx4 = flx4
         self.name = name
         self.idx = idx
+        self.stim_synth = stim_synth
         self.jog_dial = JogDial(self, idx)
         self.shift: bool = False
+        #: Set to (bank, name) when an effect has been loaded but not yet
+        #: assigned to a pad
+        self.loaded_effect: tuple[str, str] | None = None
         self.volume = Volume(self)
         self.pot_hi = PitchPot(self, "hi", 7)
         self.pot_mid = PitchPot(self, "mid", 11)
@@ -549,8 +583,10 @@ class Deck:
         self.tabs: list[PerformancePadTab] = [
             PerformancePadTab(self, 0, "polar"),
             PerformancePadTab(self, 1, "power"),
+            PerformancePadTab(self, 2, "power"),
+            PerformancePadTab(self, 3, "power"),
         ]
-        for tabidx in range(2, 8):
+        for tabidx in range(4, 8):
             self.tabs.append(PerformancePadTab(self, tabidx))
         self.active_tab: PerformancePadTab = self.tabs[0]
 
@@ -570,13 +606,14 @@ class Deck:
         return self.name
 
     def clear_leds(self) -> None:
-        self.tabs[0].set_active()
-        for tabidx in range(4):
+        # TODO: delegate to tabs
+        for tabidx in range(8):
             for padidx in range(8):
                 for shift in 0, 1:
                     byte0 = 0x97 + shift + self.idx * 2
                     byte1 = padidx + tabidx * 16
                     self.flx4.set_led((byte0, byte1), False)
+        self.tabs[0].set_active()
 
     def set_vmeter(self, value: float) -> None:
         """Set the value of the vmeter."""
@@ -586,18 +623,17 @@ class Deck:
 class FLX4(MIDIInputHandler, MIDIOutputHandler):
     """Copy messages from JACK to the main event loop."""
 
+    loop: asyncio.AbstractEventLoop
+
     def __init__(
         self,
         *,
         name: str = "FLX4",
         queue: asyncio.Queue[AppEvent],
-        loop: asyncio.AbstractEventLoop,
-        vmeter_sources: dict[str, VmeterSource],
+        stim_synths: dict[str, "StimSynth"],
     ) -> None:
         super().__init__(name=name)
         self.queue = queue
-        self.loop = loop
-        self.vmeter_sources = vmeter_sources
         #: Mapping of channel numbers to [control number, consumer]
         self.control_consumers: dict[int, dict[int, ControlConsumer]] = (
             defaultdict(dict)
@@ -606,10 +642,15 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         self.note_consumers: dict[int, dict[int, NoteConsumer]] = defaultdict(
             dict
         )
-        self.deck0 = Deck(self, "left", 0)
-        self.deck1 = Deck(self, "right", 1)
+        self.decks = {
+            "left": Deck(self, "left", 0, stim_synth=stim_synths["left"]),
+            "right": Deck(self, "right", 1, stim_synth=stim_synths["right"]),
+        }
         self.browse = Browse(flx4=self)
         self.at_start: bool = True
+
+    def init(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
 
     def add_control_consumer(
         self, consumer: ControlConsumer, channel: int, control: int
@@ -622,8 +663,8 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         self.note_consumers[channel][note] = consumer
 
     def clear_leds(self) -> None:
-        self.deck0.clear_leds()
-        self.deck1.clear_leds()
+        for deck in self.decks.values():
+            deck.clear_leds()
         self.set_vmeter(0, 0)
         self.set_vmeter(1, 0)
 
@@ -701,12 +742,10 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
             )
 
     def update_vmeter(self) -> None:
-        left = self.vmeter_sources["left"].get_last_volume()
-        right = self.vmeter_sources["right"].get_last_volume()
-        if left is not None:
-            self.deck0.set_vmeter(left)
-        if right is not None:
-            self.deck1.set_vmeter(right)
+        for name, deck in self.decks.items():
+            last_volume = deck.stim_synth.get_last_volume()
+            if last_volume is not None:
+                deck.set_vmeter(last_volume)
 
     @override
     def midi_process_output(self) -> None:

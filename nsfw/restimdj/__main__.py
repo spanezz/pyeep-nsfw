@@ -2,7 +2,7 @@ import logging
 import argparse
 import asyncio
 from collections.abc import Sequence
-from typing import override, Unpack
+from typing import override, Unpack, Any
 
 from prompt_toolkit import widgets
 from prompt_toolkit.layout import containers
@@ -16,6 +16,7 @@ from nsfw.restim.restim import Restim
 from .stimsynth import StimSynth
 from .restim import Mixer
 from .flx4 import FLX4
+from .effects import EffectsBank
 from . import events
 
 
@@ -59,12 +60,17 @@ class BrowseSession(widgets.RadioList[str]):
 
 class BrowseEffectBank(BrowseSession):
     def __init__(
-        self, event_queue: asyncio.Queue[AppEvent], *, deck: str
+        self,
+        event_queue: asyncio.Queue[AppEvent],
+        *,
+        deck: str,
+        bank: EffectsBank[Any],
     ) -> None:
         items: list[tuple[str, str]] = [
-            (str(i), f"Item {i}") for i in range(400)
+            (name, name) for name in bank.EFFECTS.keys()
         ]
         super().__init__(event_queue, items, deck=deck)
+        self.bank = bank
 
 
 class Interface(ApplicationAsyncCmd):
@@ -142,6 +148,10 @@ class Jog(ApplicationAsyncCmdClientApp[Interface]):
         # buffer at the start of its jack processing
         self.jack.add_handler(self.midi_output)
         self.jack.add_handler(self.midi_input)
+        self.flx4 = FLX4(
+            queue=self.main_event_queue,
+            stim_synths=self.synths,
+        )
 
     @override
     @classmethod
@@ -186,7 +196,11 @@ class Jog(ApplicationAsyncCmdClientApp[Interface]):
                         if old_session is None or old_session.deck != evt.deck:
                             # TODO: if shift, browse deck setups instead
                             self.interface.browse_session = BrowseEffectBank(
-                                self.main_event_queue, deck=evt.deck
+                                self.main_event_queue,
+                                deck=evt.deck,
+                                bank=self.synths[evt.deck].effect_banks[
+                                    evt.effects_bank
+                                ],
                             )
                         self.interface.application.invalidate()
                     case _:
@@ -199,22 +213,23 @@ class Jog(ApplicationAsyncCmdClientApp[Interface]):
                     evt.session.deck,
                     evt.session.current_value,
                 )
+                if isinstance(evt.session, BrowseEffectBank):
+                    self.flx4.decks[evt.session.deck].loaded_effect = (
+                        evt.session.bank.name,
+                        evt.session.current_value,
+                    )
             case _:
                 await super().main_process_event(evt)
 
     @override
     async def init(self) -> None:
-        flx4 = FLX4(
-            queue=self.main_event_queue,
-            loop=asyncio.get_running_loop(),
-            vmeter_sources=self.synths,
-        )
-        self.midi_input.add_handler(flx4)
+        self.flx4.init(loop=asyncio.get_running_loop())
+        self.midi_input.add_handler(self.flx4)
         INPUT_PORT_NAME = "DDJ-FLX4 MIDI 1 (capture)"
         if not self.midi_input.connect_to(INPUT_PORT_NAME):
             logging.error("MIDI output port %r not found", INPUT_PORT_NAME)
 
-        self.midi_output.add_handler(flx4)
+        self.midi_output.add_handler(self.flx4)
         OUTPUT_PORT_NAME = "DDJ-FLX4 MIDI 1 (playback)"
         if not self.midi_output.connect_to(OUTPUT_PORT_NAME):
             logging.error("MIDI command port %r not found", OUTPUT_PORT_NAME)
