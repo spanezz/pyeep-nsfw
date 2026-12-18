@@ -477,7 +477,6 @@ class PerformancePad(NoteConsumer):
             self.tab.deck.loaded_effect = None
             self.active = True
             self.selected = True
-            self.tab.deck.notify_track_loaded()
             return [
                 events.EffectSet(
                     deck=self.tab.deck.name,
@@ -633,12 +632,13 @@ class Deck:
         for tab in self.tabs:
             tab.clear_leds()
         self.tabs[0].set_active()
+        self.notify_loaded()
 
     def set_vmeter(self, value: float) -> None:
         """Set the value of the vmeter."""
         self.flx4.set_vmeter(self.idx, value)
 
-    def notify_track_loaded(self) -> None:
+    def notify_loaded(self) -> None:
         self.flx4.set_led((0x9F, self.idx), True)
 
 
