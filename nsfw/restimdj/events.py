@@ -18,6 +18,17 @@ class Browse(DJ):
     """Browse wheel events."""
 
 
+class Crossfade(DJ):
+    """Crossfade value changed."""
+
+    def __init__(self, *, value: float) -> None:
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return f"crossfade:{self.value}"
+
+
 class BrowsePrevious(Browse):
     """Move to previous items in the browse list."""
 

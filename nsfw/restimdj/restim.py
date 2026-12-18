@@ -1,12 +1,53 @@
 import csv
-import statistics
+import math
 import time as tm
 import datetime as dt
-from collections import defaultdict
+from typing import NamedTuple, Any, override
 
 import numpy
 
 from nsfw.restim.restim import Restim
+
+
+class PolarPos(NamedTuple):
+    """Polar position in a standard unit circle."""
+
+    #: Angle in radians
+    phi: float
+    #: Radius (from 0 to 1)
+    r: float
+
+    def to_coords(self) -> tuple[float, float]:
+        """Convert to cartesian coordinates [-1 to 1]."""
+        return (
+            self.r * math.sin(self.phi),
+            self.r * math.cos(self.phi),
+        )
+
+    @override
+    def __add__(self, o: Any) -> "PolarPos":
+        if not isinstance(o, PolarPos):
+            return NotImplemented
+        return o
+        # Various other experiments
+        # if self.r == 0.0:
+        #     return o
+        # # From https://math.stackexchange.com/questions/1365622/adding-two-polar-vectors
+        # r = math.sqrt(
+        #     self.r**2 + o.r**2 + 2 * self.r * o.r * math.cos(o.phi - self.phi)
+        # )
+        # phi = self.phi + math.atan2(
+        #     o.r * math.sin(o.phi - self.phi),
+        #     self.r + o.r * (math.cos(o.phi - self.phi)),
+        # )
+        # return PolarPos(phi % 2 * math.pi, numpy.clip(r, 0, 1))
+        # # return PolarPos(self.phi, numpy.clip((self.r + o.r) / 2, 0, 1))
+
+    @override
+    def __mul__(self, o: Any) -> "PolarPos":
+        if not isinstance(o, (int, float)):
+            return NotImplemented
+        return PolarPos(self.phi, self.r * o)
 
 
 class Mixer:
@@ -42,18 +83,19 @@ class Mixer:
         await self.restim.send_tcode_volume(volume)
         self.csvout.writerow([ts, "v", volume])
 
-    async def set_channel_alpha_beta(
-        self, channel: "Channel", alpha: float, beta: float
+    async def set_channel_polar(
+        self, channel: "Channel", value: PolarPos
     ) -> None:
+        alpha, beta = value.to_coords()
         self.channel_coords[channel.channel] = [alpha, beta]
-        mixed_alpha, mixed_beta = self.channel_coords.mean(axis=0)
-        await self.set_alpha_beta(mixed_alpha, mixed_beta)
+        mixed_alpha, mixed_beta = numpy.sum(self.channel_coords, axis=0)
+        await self.set_alpha_beta(0.5 + mixed_alpha / 2, 0.5 + mixed_beta / 2)
 
     async def set_channel_volume(
         self, channel: "Channel", volume: float
     ) -> None:
         self.channel_volume[channel.channel] = volume
-        mixed_volume = self.channel_volume.mean()
+        mixed_volume = numpy.sum(self.channel_volume)
         await self.set_volume(mixed_volume)
 
 
@@ -64,21 +106,22 @@ class Channel:
         self.name = name
         self.channel = channel
         self.mixer = mixer
+        #: Mixxing weight (0: channel is off, 1: full power)
+        self.power: float = 1.0
         self.pause: bool = False
         self.base_volume: float = 0.0
-        self.last_alpha: float | None = None
-        self.last_beta: float | None = None
+        self.last_polar: PolarPos | None = None
         self.last_volume: float | None = None
 
     async def set_pause(self, pause: bool) -> None:
         self.pause = pause
 
-    async def set_alpha_beta(self, alpha: float, beta: float) -> None:
-        if alpha == self.last_alpha and beta == self.last_beta:
+    async def set_polar(self, value: PolarPos) -> None:
+        adjusted = value * self.power
+        if adjusted == self.last_polar:
             return
-        self.last_alpha = alpha
-        self.last_beta = beta
-        await self.mixer.set_channel_alpha_beta(self, alpha, beta)
+        self.last_polar = adjusted
+        await self.mixer.set_channel_polar(self, adjusted)
 
     async def set_power(self, power: float) -> None:
         """Power oscillates betweewn -1 and 1."""
@@ -86,7 +129,8 @@ class Channel:
             volume = 0
         else:
             volume = numpy.clip(self.base_volume * (1 + power) / 2, 0, 1)
-        if volume == self.last_volume:
+        adjusted = volume * self.power
+        if adjusted == self.last_volume:
             return
-        self.last_volume = volume
-        await self.mixer.set_channel_volume(self, volume)
+        self.last_volume = adjusted
+        await self.mixer.set_channel_volume(self, adjusted)

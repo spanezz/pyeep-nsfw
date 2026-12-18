@@ -77,6 +77,18 @@ class Value16(ControlConsumer, abc.ABC):
         """Create the event from the full 16bit pot value."""
 
 
+class Crossfader(Value16):
+    """Crossfader, reporting values from -1 (left) to 1 (right)."""
+
+    def __init__(self, *, flx4: "FLX4") -> None:
+        super().__init__(flx4=flx4, channel=6, control=31)
+
+    @override
+    def make_event(self, raw: int) -> events.DJ:
+        value = raw / 16383 * 2 - 1
+        return events.Crossfade(value=value)
+
+
 class DeckWidget(FLX4Widget):
     """Handler for a control on one deck of a FLX4."""
 
@@ -657,6 +669,7 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
             "right": Deck(self, "right", 1, stim_synth=stim_synths["right"]),
         }
         self.browse = Browse(flx4=self)
+        self.crossfader = Crossfader(flx4=self)
         self.at_start: bool = True
 
     def init(self, loop: asyncio.AbstractEventLoop) -> None:

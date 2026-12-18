@@ -1,7 +1,6 @@
 import abc
 import math
-from functools import partial
-from typing import NamedTuple, override, Any
+from typing import override
 
 import numpy
 
@@ -9,47 +8,11 @@ from pyeep.models.animation import Animations
 from pyeep.animator import Animator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
-from . import events
-from .restim import Channel
+from .restim import Channel, PolarPos
 from .effects import Effect, EffectsBank
 
 #: Frame rate of polar animation in Hz
 POLAR_FRAME_RATE = 20
-
-
-class PolarPos(NamedTuple):
-    """Polar position in a standard unit circle."""
-
-    #: Angle in radians
-    phi: float
-    #: Radius (from 0 to 1)
-    r: float
-
-    def to_coords(self) -> tuple[float, float]:
-        """Convert to restm coordinates."""
-        return (
-            0.5 + self.r * math.sin(self.phi) / 2,
-            0.5 + self.r * math.cos(self.phi) / 2,
-        )
-
-    @override
-    def __add__(self, o: Any) -> "PolarPos":
-        if not isinstance(o, PolarPos):
-            return NotImplemented
-        return o
-        # Various other experiments
-        # if self.r == 0.0:
-        #     return o
-        # # From https://math.stackexchange.com/questions/1365622/adding-two-polar-vectors
-        # r = math.sqrt(
-        #     self.r**2 + o.r**2 + 2 * self.r * o.r * math.cos(o.phi - self.phi)
-        # )
-        # phi = self.phi + math.atan2(
-        #     o.r * math.sin(o.phi - self.phi),
-        #     self.r + o.r * (math.cos(o.phi - self.phi)),
-        # )
-        # return PolarPos(phi % 2 * math.pi, numpy.clip(r, 0, 1))
-        # # return PolarPos(self.phi, numpy.clip((self.r + o.r) / 2, 0, 1))
 
 
 class AlphaBetaAnimations(Animations[PolarPos]):
@@ -232,5 +195,4 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
     @override
     async def animation_task(self) -> None:
         async for val in self.animator.values():
-            alpha, beta = val.to_coords()
-            await self.channel.set_alpha_beta(alpha, beta)
+            await self.channel.set_polar(val)

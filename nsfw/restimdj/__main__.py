@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import Sequence
 from typing import override, Unpack, Any
 
+import numpy
+
 from prompt_toolkit import widgets
 from prompt_toolkit.layout import containers
 
@@ -184,6 +186,14 @@ class Jog(ApplicationAsyncCmdClientApp[Interface]):
                     )
             case events.Browse():
                 await self.interface.on_event(evt)
+            case events.Crossfade():
+                pow_left = (-evt.value + 1) / 2
+                pow_right = (evt.value + 1) / 2
+                # self.log.info(
+                #     "Crossfade left %.2f right %.2f", pow_left, pow_right
+                # )
+                self.synths["left"].channel.power = pow_left
+                self.synths["right"].channel.power = pow_right
             case events.Deck():
                 match evt:
                     case events.LoadEffect():
