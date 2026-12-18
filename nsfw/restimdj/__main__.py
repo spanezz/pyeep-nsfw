@@ -1,12 +1,11 @@
 import logging
 import argparse
 import asyncio
+import datetime as dt
 from collections.abc import Sequence
 from typing import override, Unpack, Any
 
-import numpy
-
-from prompt_toolkit import widgets
+from prompt_toolkit import widgets, layout, formatted_text, filters
 from prompt_toolkit.layout import containers
 
 from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp, ApplicationAsyncCmd
@@ -75,9 +74,69 @@ class BrowseEffectBank(BrowseSession):
         self.bank = bank
 
 
+class StatusDisplay:
+    """Display status on the right bar."""
+
+    container_style: str = ""
+    show_scrollbar: bool = True
+
+    def __init__(self, restimdj: "RestimDJ") -> None:
+        self.restimdj = restimdj
+        # Control and window.
+        self.control = layout.controls.FormattedTextControl(
+            self._get_text_fragments, focusable=False
+        )
+        self.window = containers.Window(
+            content=self.control,
+            style=self.container_style,
+            right_margins=[
+                layout.margins.ConditionalMargin(
+                    margin=layout.margins.ScrollbarMargin(display_arrows=True),
+                    filter=filters.Condition(lambda: self.show_scrollbar),
+                ),
+            ],
+            dont_extend_height=False,
+        )
+
+    def _get_text_fragments(self) -> formatted_text.StyleAndTextTuples:
+        now = dt.datetime.now(dt.UTC)
+        result: formatted_text.StyleAndTextTuples = []
+
+        elapsed = int(
+            round((now - self.restimdj.session_start_time).total_seconds())
+        )
+        result.append(
+            (
+                "",
+                f"Session time: {elapsed // 3600}h {(elapsed // 60) % 60}m"
+                f" {elapsed % 60}s\n",
+            )
+        )
+        for deck in self.restimdj.flx4.decks.values():
+            result.append(("", f"* {deck.name}\n"))
+            synth = self.restimdj.synths[deck.name]
+            if (loaded := deck.loaded_effect) is not None:
+                result.append(("", f"Loaded {loaded[0]}:{loaded[1]}\n"))
+            for slot in synth.effect_slots.values():
+                effect = slot.effect
+                result.append(
+                    (
+                        "",
+                        f"Slot {slot.name}: {effect.bank.name}:{effect.name}\n",
+                    )
+                )
+
+        return result
+
+    def __pt_container__(self) -> containers.Container:
+        return self.window
+
+
 class Interface(ApplicationAsyncCmd):
-    def __init__(self, handler_object: object | None = None) -> None:
-        self.normal_sidebar = widgets.TextArea("TODO: status")
+    handler_objects: "RestimDJ"
+
+    def __init__(self, handler_object: "RestimDJ") -> None:
+        self.status_display = StatusDisplay(handler_object)
         self.browse_session: BrowseSession | None = None
         super().__init__(handler_object)
 
@@ -85,7 +144,7 @@ class Interface(ApplicationAsyncCmd):
         if self.browse_session:
             return self.browse_session
         else:
-            return self.normal_sidebar
+            return self.status_display
 
     @override
     def get_main_widgets(self) -> Sequence[containers.AnyContainer]:
@@ -122,13 +181,14 @@ class Interface(ApplicationAsyncCmd):
                 self.browse_session = None
 
 
-class Jog(ApplicationAsyncCmdClientApp[Interface]):
+class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
     """DJ Jog console input."""
 
     interface_class = Interface
 
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
+        self.session_start_time = dt.datetime.now(dt.UTC)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
         self.mixer = Mixer(self.restim, channels=2)
         self.synths = {
@@ -258,4 +318,4 @@ class Jog(ApplicationAsyncCmdClientApp[Interface]):
 
 
 if __name__ == "__main__":
-    Jog.run()
+    RestimDJ.run()
