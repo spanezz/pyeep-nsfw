@@ -57,8 +57,12 @@ class Effect[T](Animation[T], abc.ABC):
         """Change the phase speed."""
 
     @abc.abstractmethod
-    async def phase_speed_change2(self, value: int, shift: bool) -> None:
+    async def phase_speed_change2(self, value: int) -> None:
         """Change the phase speed."""
+
+    @abc.abstractmethod
+    async def reference_angle_change(self, value: float) -> None:
+        """Change the reference angle."""
 
     @override
     def __str__(self) -> str:

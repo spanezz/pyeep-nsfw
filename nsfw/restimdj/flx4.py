@@ -1,5 +1,6 @@
 import abc
 import logging
+import math
 import asyncio
 from typing import override, Protocol, Any, TYPE_CHECKING
 from collections import defaultdict
@@ -523,7 +524,7 @@ class PerformancePad(NoteConsumer):
         self.tab.deck.flx4.set_led((byte0, self.note), on)
 
 
-class JogDial(DeckWidget, ControlConsumer, NoteConsumer):
+class JogDial(EffectsControlWidget, DeckWidget, ControlConsumer, NoteConsumer):
     def __init__(self, deck: "Deck", channel: int) -> None:
         super().__init__(deck=deck)
         self.channel = channel
@@ -541,13 +542,21 @@ class JogDial(DeckWidget, ControlConsumer, NoteConsumer):
     ) -> list[AppEvent] | None:
         match control:
             case 33:  # Side rotation
-                return [
-                    events.PhaseSpeedChange2(
-                        deck=self.deck.name,
-                        value=self.delta(value),
-                        shift=self.deck.shift,
-                    )
-                ]
+                if self.deck.shift:
+                    return [
+                        events.EffectsChangeReferenceAngle(
+                            deck=self.deck.name,
+                            keys=self.active_keys(),
+                            value=self.delta(value) / 720 * 2 * math.pi,
+                        )
+                    ]
+                else:
+                    return [
+                        events.PhaseSpeedChange2(
+                            deck=self.deck.name,
+                            value=self.delta(value),
+                        )
+                    ]
             case 34 | 41:  # Top rotation (41=shifted)
                 # Shift is currently ignored
                 return [

@@ -60,7 +60,7 @@ class Mixer:
         now = dt.datetime.now(dt.UTC)
         self.logfile = open(f"{now:%Y%m%d-%H%M%S}-session.csv", "wt")
         self.csvout = csv.writer(self.logfile)
-        self.channel_coords = numpy.full((2, channels), 0.5)
+        self.channel_coords = numpy.zeros((channels, 2))
         self.channel_volume = numpy.zeros(channels)
 
     @property

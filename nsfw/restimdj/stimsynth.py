@@ -74,7 +74,9 @@ class StimSynth(PublicComponent):
 
         #: Default effect slot presets at startup
         self.init_effect_slot("1:1", "polar", "circle")
-        self.init_effect_slot("1:2", "polar", "radius")
+        self.init_effect_slot("1:2", "polar", "radius in")
+        self.init_effect_slot("1:3", "polar", "radius out")
+        self.init_effect_slot("1:4", "polar", "radius bounce")
 
         self.init_effect_slot("2:1", "power", "const")
         self.init_effect_slot("2:2", "power", "rumble")
@@ -150,6 +152,11 @@ class StimSynth(PublicComponent):
                     if slot := self.effect_slots.get(key):
                         await slot.effect.set_gain(evt.value)
                 handled = True
+            case events.EffectsChangeReferenceAngle():
+                for key in evt.keys:
+                    if slot := self.effect_slots.get(key):
+                        await slot.effect.reference_angle_change(evt.value)
+                handled = True
             case events.Volume():
                 self.log.info("Set volume to %f", evt.value)
                 self.channel.base_volume = evt.value
@@ -176,7 +183,7 @@ class StimSynth(PublicComponent):
                 handled = True
             case events.PhaseSpeedChange2():
                 for effect in self.effects:
-                    await effect.phase_speed_change2(evt.value, evt.shift)
+                    await effect.phase_speed_change2(evt.value)
                 handled = True
             case events.DeckValue():
                 match evt.name:

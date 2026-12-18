@@ -71,7 +71,11 @@ class EffectBase(Effect[float], abc.ABC):
         pass
 
     @override
-    async def phase_speed_change2(self, value: int, shift: bool) -> None:
+    async def phase_speed_change2(self, value: int) -> None:
+        pass
+
+    @override
+    async def reference_angle_change(self, value: float) -> None:
         pass
 
 

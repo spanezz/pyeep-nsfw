@@ -42,6 +42,7 @@ class EffectBase(Effect[PolarPos], abc.ABC):
         name: str,
         freq: float = 0.3,
         r: float = 1.0,
+        reference_angle: float = math.pi / 2,
     ) -> None:
         super().__init__(bank=bank, name=name)
         #: Phase accumulator
@@ -54,6 +55,8 @@ class EffectBase(Effect[PolarPos], abc.ABC):
         self.freq = freq
         #: Circle radius
         self.r = r
+        #: Angle of rotation of reference frame (radians)
+        self.reference_angle: float = reference_angle
         #: Time of the last animation tick, or None at the start
         self.last_time_ns: int | None = None
         #: Saved phi value for cue button
@@ -101,6 +104,10 @@ class EffectBase(Effect[PolarPos], abc.ABC):
         self.set_phi(self.cue_phi)
         self.log.info("angle restored by cue button")
 
+    @override
+    async def reference_angle_change(self, value: float) -> None:
+        self.reference_angle += value
+
     @abc.abstractmethod
     def make_value(self) -> PolarPos:
         """Return the animation value from the current parameters."""
@@ -133,19 +140,21 @@ class CircleEffect(EffectBase):
         self.set_phi(self.phi + value / 720 * 2 * math.pi)
 
     @override
-    async def phase_speed_change2(self, value: int, shift: bool) -> None:
-        if shift:
-            self.r = numpy.clip(self.r + value / 360, 0, 1)
-        else:
-            self.freq += value / 720
+    async def phase_speed_change2(self, value: int) -> None:
+        # if shift:
+        #    self.r = numpy.clip(self.r + value / 360, 0, 1)
+        # else:
+        self.freq += value / 720
 
     @override
     def make_value(self) -> PolarPos:
-        return PolarPos(self.pacc.phase, self.r)
+        return PolarPos(
+            (self.reference_angle + self.pacc.phase) % (2 * math.pi), self.r
+        )
 
 
-class RadiusEffect(EffectBase):
-    """Move back and forth among the radius."""
+class RadiusOutEffect(EffectBase):
+    """Move outwards along the radius."""
 
     def __init__(
         self,
@@ -153,27 +162,113 @@ class RadiusEffect(EffectBase):
         name: str,
         freq: float = 0.3,
         r: float = 1.0,
+        reference_angle: float = math.pi / 2,
     ) -> None:
-        super().__init__(bank=bank, name=name, freq=freq, r=r)
-        self.angle: float = math.pi / 2
+        super().__init__(
+            bank=bank,
+            name=name,
+            freq=freq,
+            r=r,
+            reference_angle=reference_angle,
+        )
 
     @override
     async def phase_speed_change(self, value: int) -> None:
         pass
 
     @override
-    async def phase_speed_change2(self, value: int, shift: bool) -> None:
-        if shift:
-            self.angle += value / 720
-        else:
-            self.freq += value / 720
-            if self.freq < 0:
-                self.freq = 0
+    async def phase_speed_change2(self, value: int) -> None:
+        # if shift:
+        #    self.angle += value / 720
+        # else:
+        self.freq += value / 720
+        if self.freq < 0:
+            self.freq = 0
 
     @override
     def make_value(self) -> PolarPos:
         return PolarPos(
-            self.angle, self.r * (1 + math.sin(self.pacc.phase)) / 2
+            self.reference_angle,
+            self.r * math.sin((self.pacc.phase / 4) % (math.pi / 2)),
+        )
+
+
+class RadiusInEffect(EffectBase):
+    """Move inwards along the radius."""
+
+    def __init__(
+        self,
+        bank: "EffectsBank[PolarPos]",
+        name: str,
+        freq: float = 0.3,
+        r: float = 1.0,
+        reference_angle: float = math.pi / 2,
+    ) -> None:
+        super().__init__(
+            bank=bank,
+            name=name,
+            freq=freq,
+            r=r,
+            reference_angle=reference_angle,
+        )
+
+    @override
+    async def phase_speed_change(self, value: int) -> None:
+        pass
+
+    @override
+    async def phase_speed_change2(self, value: int) -> None:
+        # if shift:
+        #    self.angle += value / 720
+        # else:
+        self.freq += value / 720
+        if self.freq < 0:
+            self.freq = 0
+
+    @override
+    def make_value(self) -> PolarPos:
+        return PolarPos(
+            self.reference_angle,
+            self.r * (1 - math.sin((self.pacc.phase / 4) % (math.pi / 2))),
+        )
+
+
+class RadiusBounceEffect(EffectBase):
+    """Move back and forth along the radius."""
+
+    def __init__(
+        self,
+        bank: "EffectsBank[PolarPos]",
+        name: str,
+        freq: float = 0.3,
+        r: float = 1.0,
+        reference_angle: float = math.pi / 2,
+    ) -> None:
+        super().__init__(
+            bank=bank,
+            name=name,
+            freq=freq,
+            r=r,
+            reference_angle=reference_angle,
+        )
+
+    @override
+    async def phase_speed_change(self, value: int) -> None:
+        pass
+
+    @override
+    async def phase_speed_change2(self, value: int) -> None:
+        # if shift:
+        #    self.angle += value / 720
+        # else:
+        self.freq += value / 720
+        if self.freq < 0:
+            self.freq = 0
+
+    @override
+    def make_value(self) -> PolarPos:
+        return PolarPos(
+            self.reference_angle, self.r * (1 + math.sin(self.pacc.phase)) / 2
         )
 
 
@@ -182,7 +277,9 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
 
     EFFECTS = {
         "circle": CircleEffect,
-        "radius": RadiusEffect,
+        "radius in": RadiusInEffect,
+        "radius out": RadiusOutEffect,
+        "radius bounce": RadiusBounceEffect,
     }
 
     def __init__(self, channel: Channel) -> None:

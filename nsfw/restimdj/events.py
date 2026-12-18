@@ -263,17 +263,13 @@ class PhaseSpeedChange2(Deck):
 
     # TODO: be more specific once the synth model evolves
 
-    def __init__(self, *, deck: str, value: int, shift: bool) -> None:
+    def __init__(self, *, deck: str, value: int) -> None:
         super().__init__(deck=deck)
         self.value = value
-        self.shift = shift
 
     @override
     def __str__(self) -> str:
-        return (
-            f"effects_phase_speed_change2:{self.deck}"
-            f":{self.value}:{self.shift!r}"
-        )
+        return f"effects_phase_speed_change2:{self.deck}:{self.value}"
 
 
 class LoadEffect(Deck):
@@ -315,4 +311,21 @@ class EffectsGain(Deck):
     def __str__(self) -> str:
         return (
             f"effects_gain:{self.deck}:{','.join(self.keys)}:{self.value:.2f}"
+        )
+
+
+class EffectsChangeReferenceAngle(Deck):
+    """Change the reference frame angle."""
+
+    def __init__(self, *, deck: str, keys: list[str], value: float) -> None:
+        super().__init__(deck=deck)
+        self.keys = keys
+        #: Value in radians
+        self.value = value
+
+    @override
+    def __str__(self) -> str:
+        return (
+            f"effects_refangle:{self.deck}:{','.join(self.keys)}"
+            f":{self.value:.4f}"
         )
