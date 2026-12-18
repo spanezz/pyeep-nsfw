@@ -10,7 +10,7 @@ from pyeep.animator import Animator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
 from . import events
-from .restim import DeckOutput
+from .restim import Channel
 from .effects import Effect, EffectsBank
 
 #: Frame rate of polar animation in Hz
@@ -222,8 +222,8 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
         "radius": RadiusEffect,
     }
 
-    def __init__(self, output: DeckOutput) -> None:
-        super().__init__(output, "polar")
+    def __init__(self, channel: Channel) -> None:
+        super().__init__(channel, "polar")
         #: Polar coordinates animator
         self.animator = AlphaBetaAnimator(
             "polar", int(1_000_000_000 / POLAR_FRAME_RATE)
@@ -233,4 +233,4 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
     async def animation_task(self) -> None:
         async for val in self.animator.values():
             alpha, beta = val.to_coords()
-            await self.output.set_alpha_beta(alpha, beta)
+            await self.channel.set_alpha_beta(alpha, beta)

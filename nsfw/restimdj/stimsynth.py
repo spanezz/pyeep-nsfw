@@ -8,7 +8,7 @@ from . import events
 from .effects import Effect, EffectsBank
 from .polar import PolarEffectsBank
 from .power import PowerEffectsBank
-from .restim import Mixer, DeckOutput
+from .restim import Mixer, Channel
 
 
 class EffectSlot:
@@ -56,16 +56,18 @@ class StimSynth(PublicComponent):
         super().__init__(**kwargs)
         self.deck = deck
         self.mixer = mixer
+        self.channel = Channel(
+            self.mixer, name=deck, channel=0 if deck == "left" else 1
+        )
         # TODO: remove, and go through mixer for everything
         self.restim = mixer.restim
-        self.output = DeckOutput(self.mixer, deck)
         #: Paused state
         self.pause: bool = False
         self.effect_banks: dict[str, EffectsBank[Any]] = {
             #: Polar animations
-            "polar": PolarEffectsBank(self.output),
+            "polar": PolarEffectsBank(self.channel),
             #: Power animations
-            "power": PowerEffectsBank(self.output),
+            "power": PowerEffectsBank(self.channel),
         }
         #: Active effects
         self.effect_slots: dict[str, EffectSlot] = {}
@@ -91,7 +93,7 @@ class StimSynth(PublicComponent):
 
     def get_last_volume(self) -> float:
         """Return the last volume value to inform vmeters."""
-        return self.output.last_volume or 0
+        return self.channel.last_volume or 0
 
     @override
     async def init(self) -> None:
@@ -108,7 +110,7 @@ class StimSynth(PublicComponent):
     async def set_pause(self, on: bool) -> None:
         """Set pause state."""
         self.pause = on
-        await self.output.set_pause(on)
+        await self.channel.set_pause(on)
         for effect in self.effects:
             await effect.set_pause(on)
         self.log.info("Pause state: %s", self.pause)
@@ -150,7 +152,7 @@ class StimSynth(PublicComponent):
                 handled = True
             case events.Volume():
                 self.log.info("Set volume to %f", evt.value)
-                self.output.base_volume = evt.value
+                self.channel.base_volume = evt.value
                 handled = True
             case events.PhaseHold():
                 for effect in self.effects:

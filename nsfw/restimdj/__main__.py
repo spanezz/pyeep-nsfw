@@ -128,7 +128,7 @@ class Jog(ApplicationAsyncCmdClientApp[Interface]):
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
-        self.mixer = Mixer(self.restim)
+        self.mixer = Mixer(self.restim, channels=2)
         self.synths = {
             "left": StimSynth(
                 name="left stim synth", deck="left", hub=self, mixer=self.mixer

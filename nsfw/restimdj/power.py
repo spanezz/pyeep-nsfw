@@ -8,7 +8,7 @@ from pyeep.animator import PowerAnimator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
 from .effects import Effect, EffectsBank
-from .restim import DeckOutput
+from .restim import Channel
 
 #: Frame rate of volume animation in Hz
 POWER_FRAME_RATE = 500
@@ -187,8 +187,8 @@ class PowerEffectsBank(EffectsBank[float]):
         ),
     }
 
-    def __init__(self, output: DeckOutput) -> None:
-        super().__init__(output, "power")
+    def __init__(self, channel: Channel) -> None:
+        super().__init__(channel, "power")
         #: Volume animator
         self.animator = PowerAnimator(
             "volume", int(1_000_000_000 / POWER_FRAME_RATE)
@@ -197,4 +197,4 @@ class PowerEffectsBank(EffectsBank[float]):
     @override
     async def animation_task(self) -> None:
         async for val in self.animator.values():
-            await self.output.set_power(val)
+            await self.channel.set_power(val)

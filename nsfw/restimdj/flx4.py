@@ -356,6 +356,12 @@ class PerformancePadTab(NoteConsumer):
             pad = PerformancePad(self, padidx)
             self.pads.append(pad)
 
+    def clear_leds(self) -> None:
+        # self.deck.flx4.set_led_old(self.deck.idx, self.note, False)
+        self.deck.flx4.set_led((0x90, self.note), False)
+        for pad in self.pads:
+            pad.clear_leds()
+
     @override
     def on_note(
         self, channel: int, note: int, on: bool
@@ -390,7 +396,8 @@ class PerformancePadTab(NoteConsumer):
         self.deck.active_tab = self
 
         # Method that works
-        self.deck.flx4.set_led_old(self.deck.idx, self.note, True)
+        self.deck.flx4.set_led((0x90 + self.deck.idx, self.note), True)
+        # self.deck.flx4.set_led_old(self.deck.idx, self.note, True)
 
         # Method that I couldn't make work
         # LEDS_BY_NOTE = {
@@ -458,6 +465,7 @@ class PerformancePad(NoteConsumer):
             self.tab.deck.loaded_effect = None
             self.active = True
             self.selected = True
+            self.tab.deck.notify_track_loaded()
             return [
                 events.EffectSet(
                     deck=self.tab.deck.name,
@@ -492,6 +500,10 @@ class PerformancePad(NoteConsumer):
         finally:
             self.set_led(False, self.active)
             self.set_led(True, self.selected)
+
+    def clear_leds(self) -> None:
+        self.set_led(False, False)
+        self.set_led(True, False)
 
     def set_led(self, shift: bool, on: bool) -> None:
         # This also works
@@ -606,18 +618,16 @@ class Deck:
         return self.name
 
     def clear_leds(self) -> None:
-        # TODO: delegate to tabs
-        for tabidx in range(8):
-            for padidx in range(8):
-                for shift in 0, 1:
-                    byte0 = 0x97 + shift + self.idx * 2
-                    byte1 = padidx + tabidx * 16
-                    self.flx4.set_led((byte0, byte1), False)
+        for tab in self.tabs:
+            tab.clear_leds()
         self.tabs[0].set_active()
 
     def set_vmeter(self, value: float) -> None:
         """Set the value of the vmeter."""
         self.flx4.set_vmeter(self.idx, value)
+
+    def notify_track_loaded(self) -> None:
+        self.flx4.set_led((0x9F, self.idx), True)
 
 
 class FLX4(MIDIInputHandler, MIDIOutputHandler):

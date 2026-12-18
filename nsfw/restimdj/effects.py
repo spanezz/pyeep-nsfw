@@ -5,7 +5,7 @@ from typing import override
 from pyeep.models.animation import Animation
 from pyeep.animator import Animator
 
-from .restim import DeckOutput
+from .restim import Channel
 
 
 class Effect[T](Animation[T], abc.ABC):
@@ -69,9 +69,9 @@ class EffectsBank[T](abc.ABC):
     EFFECTS: dict[str, type[Effect[T]]]
     animator: Animator[T]
 
-    def __init__(self, output: DeckOutput, name: str) -> None:
-        self.log = logging.getLogger(f"effects.{output.name}.{name}")
-        self.output = output
+    def __init__(self, channel: Channel, name: str) -> None:
+        self.log = logging.getLogger(f"effects.{channel.name}.{name}")
+        self.channel = channel
         self.name = name
 
     @abc.abstractmethod
