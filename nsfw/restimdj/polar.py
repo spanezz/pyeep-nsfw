@@ -1,5 +1,6 @@
 import abc
 import math
+from functools import partial
 from typing import override
 
 import numpy
@@ -153,6 +154,58 @@ class CircleEffect(EffectBase):
         )
 
 
+class ArcEffect(EffectBase):
+    """Move clockwise along an arc."""
+
+    def __init__(
+        self,
+        *,
+        bank: "EffectsBank[PolarPos]",
+        name: str,
+        freq: float = 0.3,
+        r: float = 1.0,
+        reference_angle: float = math.pi / 2,
+        arc_length: float = 1 / 3,
+        clockwise: bool = True,
+    ) -> None:
+        super().__init__(
+            bank=bank,
+            name=name,
+            freq=freq,
+            r=r,
+            reference_angle=reference_angle,
+        )
+        self.arc_length = arc_length
+        self.clockwise = clockwise
+
+    @override
+    async def phase_speed_change(self, value: int) -> None:
+        self.set_phi(self.phi + value / 720 * 2 * math.pi)
+
+    @override
+    async def phase_speed_change2(self, value: int) -> None:
+        # if shift:
+        #    self.r = numpy.clip(self.r + value / 360, 0, 1)
+        # else:
+        self.freq += value / 720
+
+    @override
+    def make_value(self) -> PolarPos:
+        sign = 1 if self.clockwise else -1
+        return PolarPos(
+            (
+                self.reference_angle
+                + sign
+                * (
+                    (self.pacc.phase * self.arc_length)
+                    % (2 * math.pi * self.arc_length)
+                )
+            )
+            % (2 * math.pi),
+            self.r,
+        )
+
+
 class RadiusOutEffect(EffectBase):
     """Move outwards along the radius."""
 
@@ -280,6 +333,14 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
         "radius in": RadiusInEffect,
         "radius out": RadiusOutEffect,
         "radius bounce": RadiusBounceEffect,
+        "arc ⅓ clockwise": partial(ArcEffect, arc_length=1 / 3),
+        "arc ⅔ clockwise": partial(ArcEffect, arc_length=2 / 3),
+        "arc ⅓ c/clockwise": partial(
+            ArcEffect, arc_length=1 / 3, clockwise=False
+        ),
+        "arc ⅔ c/clockwise": partial(
+            ArcEffect, arc_length=2 / 3, clockwise=False
+        ),
     }
 
     def __init__(self, channel: Channel) -> None:
