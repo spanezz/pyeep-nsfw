@@ -218,8 +218,8 @@ class PolarEffectsBank(EffectsBank[PolarPos]):
     """Control polar animations."""
 
     EFFECTS = {
-        "1": CircleEffect,  # name="circle"
-        "2": RadiusEffect,  # name="radius"
+        "circle": CircleEffect,
+        "radius": RadiusEffect,
     }
 
     def __init__(self, output: DeckOutput) -> None:

@@ -5,7 +5,6 @@ from typing import override
 from pyeep.models.animation import Animation
 from pyeep.animator import Animator
 
-from . import events
 from .restim import DeckOutput
 
 
@@ -17,6 +16,10 @@ class Effect[T](Animation[T], abc.ABC):
         self.name = name
         self.log = logging.getLogger(f"effect.{self.bank.name}.{self.name}")
         self.stop_requested: bool = False
+
+    def start(self) -> None:
+        self.stop_requested = False
+        self.bank.animator.add_at_next_tick(self)
 
     def stop(self) -> None:
         self.stop_requested = True
@@ -75,10 +78,8 @@ class EffectsBank[T](abc.ABC):
     async def animation_task(self) -> None:
         """Task running the actual animations."""
 
-    async def start_effect(self, name: str) -> Effect[T] | None:
-        """Start a named effect from this bank."""
+    def create_effect(self, name: str) -> Effect[T] | None:
+        """Instantiate a named effect."""
         if (effect_cls := self.EFFECTS.get(name)) is None:
             return None
-        effect = effect_cls(bank=self, name=name)
-        self.animator.add_at_next_tick(effect)
-        return effect
+        return effect_cls(bank=self, name=name)

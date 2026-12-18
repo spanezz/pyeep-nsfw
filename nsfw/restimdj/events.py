@@ -161,8 +161,8 @@ class PerformancePadTabSelected(Deck):
         return f"padtab:{self.deck}:{self.name}"
 
 
-class EffectStart(Deck):
-    """Start an effect."""
+class EffectSet(Deck):
+    """Set and start an effect."""
 
     def __init__(self, *, deck: str, key: str, bank: str, name: str) -> None:
         super().__init__(deck=deck)
@@ -172,7 +172,19 @@ class EffectStart(Deck):
 
     @override
     def __str__(self) -> str:
-        return f"effect_start:{self.deck}:{self.key}:{self.bank}:{self.name}"
+        return f"effect_set:{self.deck}:{self.key}:{self.bank}:{self.name}"
+
+
+class EffectStart(Deck):
+    """Start an effect."""
+
+    def __init__(self, *, deck: str, key: str) -> None:
+        super().__init__(deck=deck)
+        self.key = key
+
+    @override
+    def __str__(self) -> str:
+        return f"effect_start:{self.deck}:{self.key}"
 
 
 class EffectStop(Deck):

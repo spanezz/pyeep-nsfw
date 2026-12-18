@@ -453,14 +453,10 @@ class PerformancePad(NoteConsumer):
         else:
             self.toggle_active()
             if self.active:
+                # TODO: if an effect was just loaded, send EffectSet instead
                 # If activated: start animation
                 return [
-                    events.EffectStart(
-                        deck=self.tab.deck.name,
-                        key=self.key,
-                        bank=self.tab.effects_bank,
-                        name=str(self.pad),
-                    )
+                    events.EffectStart(deck=self.tab.deck.name, key=self.key)
                 ]
             else:
                 # If deactivated: stop animation

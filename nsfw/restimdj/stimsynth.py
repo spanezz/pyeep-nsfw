@@ -1,3 +1,5 @@
+import logging
+from collections.abc import Generator
 from typing import override, Unpack, Any
 
 from pyeep.nodes.component import ComponentArgs, PublicComponent
@@ -7,6 +9,42 @@ from .effects import Effect, EffectsBank
 from .polar import PolarEffectsBank
 from .power import PowerEffectsBank
 from .restim import Mixer, DeckOutput
+
+
+class EffectSlot:
+    def __init__(
+        self, synth: "StimSynth", slot_name: str, bank: str, name: str
+    ) -> None:
+        self.name = slot_name
+        self.log = logging.getLogger(f"{synth.log.name}.effectslot.{slot_name}")
+        self.synth = synth
+        self.effect = self._create_effect(bank, name)
+
+    def has_effect(self, bank: str, name: str) -> bool:
+        """Check if the current effect is the named one."""
+        return self.effect.bank.name == bank and self.effect.name == name
+
+    def _create_effect(self, bank: str, name: str) -> Effect[Any]:
+        """Instantiate an effect from a bank."""
+        if (effects_bank := self.synth.effect_banks.get(bank)) is None:
+            raise KeyError(f"effect bank {bank!r} not found")
+
+        if (effect := effects_bank.create_effect(name)) is None:
+            raise KeyError(f"effect {name!r} not found in bank {bank!r}")
+
+        return effect
+
+    def set_effect(self, bank: str, name: str) -> None:
+        """Change the effect in the slot."""
+        self.effect = self._create_effect(bank, name)
+
+    def start(self) -> None:
+        """Start the effect."""
+        self.effect.start()
+
+    def stop(self) -> None:
+        """Stop the effect."""
+        self.effect.stop()
 
 
 class StimSynth(PublicComponent):
@@ -30,7 +68,26 @@ class StimSynth(PublicComponent):
             "power": PowerEffectsBank(self.output),
         }
         #: Active effects
-        self.effects: dict[str, Effect[Any]] = {}
+        self.effect_slots: dict[str, EffectSlot] = {}
+
+        #: Default effect slot presets at startup
+        self.init_effect_slot("1:1", "polar", "circle")
+        self.init_effect_slot("1:2", "polar", "radius")
+
+        self.init_effect_slot("2:1", "power", "const")
+        self.init_effect_slot("2:2", "power", "rumble")
+        self.init_effect_slot("2:3", "power", "pulse")
+        self.init_effect_slot("2:4", "power", "long zap")
+        self.init_effect_slot("2:5", "power", "wave")
+        self.init_effect_slot("2:6", "power", "climb")
+
+    def init_effect_slot(
+        self, slot_name: str, bank: str, name: str
+    ) -> EffectSlot:
+        """Initialize an effect slot with a default effect."""
+        slot = EffectSlot(self, slot_name, bank, name)
+        self.effect_slots[slot_name] = slot
+        return slot
 
     def get_last_volume(self) -> float:
         """Return the last volume value to inform vmeters."""
@@ -42,11 +99,17 @@ class StimSynth(PublicComponent):
         for effects in self.effect_banks.values():
             await self.start_task(effects.animation_task())
 
+    @property
+    def effects(self) -> Generator[Effect[Any]]:
+        """Iterate all effects."""
+        for slot in self.effect_slots.values():
+            yield slot.effect
+
     async def set_pause(self, on: bool) -> None:
         """Set pause state."""
         self.pause = on
         await self.output.set_pause(on)
-        for effect in self.effects.values():
+        for effect in self.effects:
             await effect.set_pause(on)
         self.log.info("Pause state: %s", self.pause)
 
@@ -56,59 +119,61 @@ class StimSynth(PublicComponent):
             case events.Pause():
                 await self.set_pause(evt.paused)
                 handled = True
+            case events.EffectSet():
+                if (slot := self.effect_slots.get(evt.key)) is None:
+                    slot = self.init_effect_slot(evt.key, evt.bank, evt.name)
+                elif not slot.has_effect(evt.bank, evt.name):
+                    slot.set_effect(evt.bank, evt.name)
+                slot.start()
+                handled = True
             case events.EffectStart():
-                if (bank := self.effect_banks.get(evt.bank)) is None:
-                    self.log.error("%r: effect bank not found", evt.bank)
+                if (slot := self.effect_slots.get(evt.key)) is None:
+                    self.log.error("%r: effect slot not found", evt.key)
                     return False
-                if (effect := await bank.start_effect(evt.name)) is None:
-                    self.log.error(
-                        "%r: effect not found in bank %r", evt.name, evt.bank
-                    )
-                    return False
-                self.effects[evt.key] = effect
+                slot.start()
                 handled = True
             case events.EffectStop():
-                if (effect := self.effects.get(evt.key)) is None:
-                    self.log.error("%r: active effect not found", evt.key)
+                if (slot := self.effect_slots.get(evt.key)) is None:
+                    self.log.error("%r: effect slot not found", evt.key)
                     return False
-                effect.stop()
+                slot.stop()
                 handled = True
             case events.EffectsTempo():
                 for key in evt.keys:
-                    if effect := self.effects.get(key):
-                        await effect.set_tempo(evt.value)
+                    if slot := self.effect_slots.get(key):
+                        await slot.effect.set_tempo(evt.value)
                 handled = True
             case events.EffectsGain():
                 for key in evt.keys:
-                    if effect := self.effects.get(key):
-                        await effect.set_gain(evt.value)
+                    if slot := self.effect_slots.get(key):
+                        await slot.effect.set_gain(evt.value)
                 handled = True
             case events.Volume():
                 self.log.info("Set volume to %f", evt.value)
                 self.output.base_volume = evt.value
                 handled = True
             case events.PhaseHold():
-                for effect in self.effects.values():
+                for effect in self.effects:
                     await effect.set_phase_hold(evt.value)
                 handled = True
             case events.PhaseStop():
-                for effect in self.effects.values():
+                for effect in self.effects:
                     await effect.phase_stop()
                 handled = True
             case events.PhaseSave():
-                for effect in self.effects.values():
+                for effect in self.effects:
                     await effect.phase_save()
                 handled = True
             case events.PhaseRestore():
-                for effect in self.effects.values():
+                for effect in self.effects:
                     await effect.phase_restore()
                 handled = True
             case events.PhaseSpeedChange():
-                for effect in self.effects.values():
+                for effect in self.effects:
                     await effect.phase_speed_change(evt.value)
                 handled = True
             case events.PhaseSpeedChange2():
-                for effect in self.effects.values():
+                for effect in self.effects:
                     await effect.phase_speed_change2(evt.value, evt.shift)
                 handled = True
             case events.DeckValue():

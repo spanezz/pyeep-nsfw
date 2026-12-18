@@ -164,27 +164,27 @@ class PowerEffectsBank(EffectsBank[float]):
     """Control power animations."""
 
     EFFECTS = {
-        "1": partial(ConstEffect),  # name="const",
-        "2": partial(
+        "const": partial(ConstEffect),
+        "rumble": partial(
             SquareWaveEffect,
             freq=lambda f: 5 + 15 * (f + 1) / 2,
-        ),  # name="rumble",
-        "3": partial(
+        ),
+        "pulse": partial(
             SquareWaveEffect,
             freq=lambda f: 2 + 3 * (f + 1) / 2,
-        ),  # name="pulse",
-        "4": partial(
+        ),
+        "long zap": partial(
             SquareWaveEffect,
             freq=lambda f: 0.1 + (f + 1) / 2,
-        ),  # name="long zap",
-        "5": partial(
+        ),
+        "wave": partial(
             SineWaveEffect,
             freq=lambda f: 0.1 + (f + 1) / 2,
-        ),  # name="wave",
-        "6": partial(
+        ),
+        "climb": partial(
             SawWaveEffect,
             freq=lambda f: 0.1 + (f + 1) / 2,
-        ),  # name="wave",
+        ),
     }
 
     def __init__(self, output: DeckOutput) -> None:
