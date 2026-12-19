@@ -127,7 +127,6 @@ class StimSynth(PublicComponent):
                     slot = self.init_effect_slot(evt.key, evt.bank, evt.name)
                 elif not slot.has_effect(evt.bank, evt.name):
                     slot.set_effect(evt.bank, evt.name)
-                slot.start()
                 handled = True
             case events.EffectStart():
                 if (slot := self.effect_slots.get(evt.key)) is None:

@@ -606,15 +606,12 @@ class PerformancePad(DeckWidget, NoteConsumer):
     def toggle_selected(self) -> None:
         if not self.slot_exists():
             return
-        if not self.active:
-            return
         self.selected = not self.selected
 
     def toggle_active(self) -> None:
         if self.active:
             # If deactivated: stop animation
             self.active = False
-            self.selected = False
             self.app_event(
                 events.EffectStop(deck=self.tab.deck.name, key=self.key)
             )
@@ -628,7 +625,7 @@ class PerformancePad(DeckWidget, NoteConsumer):
             # consume the loaded effect name
             bank, name = self.tab.deck.loaded_effect
             self.tab.deck.loaded_effect = None
-            self.active = True
+            self.active = False
             self.selected = True
             self.app_event(
                 events.EffectSet(
@@ -640,7 +637,6 @@ class PerformancePad(DeckWidget, NoteConsumer):
             )
         elif self.slot_exists():
             self.active = True
-            self.selected = True
             self.app_event(
                 events.EffectStart(deck=self.tab.deck.name, key=self.key)
             )
