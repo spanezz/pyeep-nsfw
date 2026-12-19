@@ -1,6 +1,8 @@
+import csv
 import os
 import re
 import datetime as dt
+import time as tm
 from functools import cached_property
 from collections.abc import Generator
 from pathlib import Path
@@ -81,6 +83,24 @@ class Session:
         return True
 
 
+class SessionWriter:
+    def __init__(self, data_dir: Path) -> None:
+        self.session_start = tm.time_ns()
+        now = dt.datetime.fromtimestamp(self.session_start / 1_000_000_000)
+        self.path = data_dir / f"{now:%Y%m%d-%H%M%S}-session.csv"
+        self.fd = self.path.open("wt")
+        self.csvout = csv.writer(self.fd)
+
+    def append(self, **channels: float) -> None:
+        """Append data for one or more named channels."""
+        ts = tm.time_ns() - self.session_start
+        for name, value in channels.items():
+            self.csvout.writerow((ts, name, value))
+
+    def close(self) -> None:
+        self.fd.close()
+
+
 class Sessions:
     def __init__(self) -> None:
         self.resource = "restimdj"
@@ -99,3 +119,6 @@ class Sessions:
                 continue
 
             yield session
+
+    def create(self) -> SessionWriter:
+        return SessionWriter(self.data_dir)

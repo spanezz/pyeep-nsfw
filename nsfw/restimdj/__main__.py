@@ -190,7 +190,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
         super().__init__(**kwargs)
         self.session_start_time = dt.datetime.now(dt.UTC)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
-        self.mixer = Mixer(self.restim, channels=2)
+        self.mixer = Mixer(self.restim, channels=2, name="mixer", hub=self)
         self.synths = {
             "left": StimSynth(
                 name="left stim synth", deck="left", hub=self, mixer=self.mixer
@@ -308,7 +308,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
         await self.start_task(self.jack.main())
         await self.add_component(self.restim)
         await self.restim.wait_connected()
-        await self.mixer.start()
+        await self.add_component(self.mixer)
         await self.add_component(self.synths["left"])
         await self.add_component(self.synths["right"])
 
