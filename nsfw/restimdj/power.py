@@ -23,12 +23,16 @@ class EffectBase(Effect[float], abc.ABC):
 
     CATEGORY = "power"
 
-    def __init__(self, *, bank: "EffectsBank[float]", name: str) -> None:
+    def __init__(
+        self, *, bank: "EffectsBank[float]", name: str, depth_scale: float = 1.0
+    ) -> None:
         super().__init__(bank=bank, name=name)
         #: Base frequency scaling (-1 to 1)
         self.freq_scale: float = 0
         #: Base depth (0 to 1)
         self.depth: float = 0.1
+        #: Scale depth by this value, when a depth of 1 would be too much
+        self.depth_scale = depth_scale
         #: If True, everything is paused
         self.pause: bool = False
 
@@ -98,8 +102,9 @@ class PhaseAccumulationEffect(EffectBase):
         bank: "EffectsBank[float]",
         name: str,
         freq: Callable[[float], float] = lambda x: x,
+        depth_scale: float = 1.0,
     ) -> None:
-        super().__init__(bank=bank, name=name)
+        super().__init__(bank=bank, name=name, depth_scale=depth_scale)
         self.pacc = PhaseAccumulator(POWER_FRAME_RATE)
         #: Modifier function over the base frequency
         self.freq = freq
@@ -133,9 +138,9 @@ class SquareWaveEffect(PhaseAccumulationEffect):
     @override
     def power_for_phase(self) -> float:
         if math.sin(self.pacc.phase) >= 0:
-            return self.depth
+            return self.depth * self.depth_scale
         else:
-            return -self.depth
+            return -self.depth * self.depth_scale
 
 
 class SineWaveEffect(PhaseAccumulationEffect):
@@ -143,7 +148,7 @@ class SineWaveEffect(PhaseAccumulationEffect):
 
     @override
     def power_for_phase(self) -> float:
-        return self.depth * math.sin(self.pacc.phase)
+        return self.depth * self.depth_scale * math.sin(self.pacc.phase)
 
 
 class SawWaveEffect(PhaseAccumulationEffect):
@@ -151,7 +156,7 @@ class SawWaveEffect(PhaseAccumulationEffect):
 
     @override
     def power_for_phase(self) -> float:
-        return self.depth * self.pacc.phase / (2 * math.pi)
+        return self.depth * self.depth_scale * self.pacc.phase / (2 * math.pi)
 
 
 class PowerEffectsBank(EffectsBank[float]):
@@ -161,22 +166,21 @@ class PowerEffectsBank(EffectsBank[float]):
         "rumble": partial(
             SquareWaveEffect,
             freq=lambda f: 5 + 15 * (f + 1) / 2,
+            depth_scale=0.2,
         ),
         "pulse": partial(
             SquareWaveEffect,
             freq=lambda f: 2 + 3 * (f + 1) / 2,
+            depth_scale=0.3,
         ),
         "long zap": partial(
-            SquareWaveEffect,
-            freq=lambda f: 0.1 + (f + 1) / 2,
+            SquareWaveEffect, freq=lambda f: 0.1 + (f + 1) / 2, depth_scale=0.6
         ),
         "wave": partial(
-            SineWaveEffect,
-            freq=lambda f: 0.1 + (f + 1) / 2,
+            SineWaveEffect, freq=lambda f: 0.1 + (f + 1) / 2, depth_scale=0.3
         ),
         "climb": partial(
-            SawWaveEffect,
-            freq=lambda f: 0.1 + (f + 1) / 2,
+            SawWaveEffect, freq=lambda f: 0.1 + (f + 1) / 2, depth_scale=0.3
         ),
     }
 
