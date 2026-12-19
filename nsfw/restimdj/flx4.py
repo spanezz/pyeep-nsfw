@@ -77,6 +77,14 @@ class ControlConsumer(FLX4Widget, abc.ABC):
         """Handle a midi control_change event."""
 
 
+class TickConsumer(FLX4Widget, abc.ABC):
+    """Interface for reacting at each JACK processing loop."""
+
+    @abc.abstractmethod
+    def on_tick(self, ts_ns: int) -> None:
+        """Called at every tick, with the current frame timestamp."""
+
+
 class Value16(ControlConsumer, abc.ABC):
     """Base for controls sending 16bit values."""
 
@@ -92,11 +100,11 @@ class Value16(ControlConsumer, abc.ABC):
         if control == self.control:
             self.hi = value
         elif control == self.control + 32:
-            self.app_event(self.make_event(self.hi * 128 + value))
+            self.on_value(self.hi * 128 + value)
 
     @abc.abstractmethod
-    def make_event(self, raw: int) -> events.DJ:
-        """Create the event from the full 16bit pot value."""
+    def on_value(self, raw: int) -> None:
+        """A new value has been received."""
 
 
 class Crossfader(Value16):
@@ -106,9 +114,9 @@ class Crossfader(Value16):
         super().__init__(flx4=flx4, channel=6, control=31)
 
     @override
-    def make_event(self, raw: int) -> events.DJ:
+    def on_value(self, raw: int) -> None:
         value = raw / 16383 * 2 - 1
-        return events.Crossfade(value=value)
+        self.app_event(events.Crossfade(value=value))
 
 
 class DeckWidget(FLX4Widget):
@@ -129,29 +137,57 @@ class EffectsControlWidget(DeckWidget):
     def active_keys(self) -> list[str]:
         return [pad.key for pad in self.deck.active_tab.pads if pad.active]
 
+    def selected_keys(self) -> list[str]:
+        return [pad.key for pad in self.deck.active_tab.pads if pad.selected]
+
 
 class Tempo(EffectsControlWidget, DeckValue16):
     def __init__(self, *, deck: "Deck") -> None:
         super().__init__(deck=deck, channel=deck.idx, control=0)
 
     @override
-    def make_event(self, raw: int) -> events.DJ:
+    def on_value(self, raw: int) -> None:
         value = (8192 - raw) / 8192.0
-        return events.EffectsTempo(
-            deck=self.deck.name, keys=self.active_keys(), value=value
+        self.app_event(
+            events.EffectsTempo(
+                deck=self.deck.name, keys=self.selected_keys(), value=value
+            )
         )
 
 
-class Trim(EffectsControlWidget, DeckValue16):
+class Trim(EffectsControlWidget, DeckValue16, TickConsumer):
+    # TRIM cannot be shifted, but we can simulate it.
+    #
+    # Use a grace period after toggling shifting when we enqueue the change but
+    # not send it, to allow to switch the knob between the global and the
+    # shifted position
     def __init__(self, deck: "Deck") -> None:
         super().__init__(deck=deck, channel=deck.idx, control=4)
+        self.flx4.add_tick_consumer(self)
+        # Event held during shift grace period
+        self.event_held: events.EffectsGain | None = None
 
     @override
-    def make_event(self, raw: int) -> events.DJ:
+    def on_tick(self, ts_ns: int) -> None:
+        if (
+            self.event_held is not None
+            and not self.deck.btn_shift.is_grace_period()
+        ):
+            # If the grace period ended, send the held event
+            self.app_event(self.event_held)
+            self.event_held = None
+
+    @override
+    def on_value(self, raw: int) -> None:
         value = raw / 16384.0
-        return events.EffectsGain(
-            deck=self.deck.name, keys=self.active_keys(), value=value
-        )
+        if self.deck.shift:
+            event = events.EffectsGain(
+                deck=self.deck.name, keys=self.selected_keys(), value=value
+            )
+            if self.deck.btn_shift.is_grace_period():
+                self.event_held = event
+            else:
+                self.app_event(event)
 
 
 class Volume(DeckValue16):
@@ -159,9 +195,9 @@ class Volume(DeckValue16):
         super().__init__(deck=deck, channel=deck.idx, control=19)
 
     @override
-    def make_event(self, raw: int) -> events.DJ:
+    def on_value(self, raw: int) -> None:
         value = raw / 16384.0
-        return events.Volume(deck=self.deck.name, value=value)
+        self.app_event(events.Volume(deck=self.deck.name, value=value))
 
 
 class PitchPot(DeckValue16):
@@ -170,10 +206,12 @@ class PitchPot(DeckValue16):
         self.name = name
 
     @override
-    def make_event(self, raw: int) -> events.DJ:
+    def on_value(self, raw: int) -> None:
         value = (raw - 8192) / 8192.0
-        return events.DeckValueRelative(
-            deck=self.deck.name, name=self.name, value=value
+        self.app_event(
+            events.DeckValueRelative(
+                deck=self.deck.name, name=self.name, value=value
+            )
         )
 
 
@@ -182,10 +220,12 @@ class CFX(DeckValue16):
         super().__init__(deck=deck, channel=6, control=23 + deck.idx)
 
     @override
-    def make_event(self, raw: int) -> events.DJ:
+    def on_value(self, raw: int) -> None:
         value = (raw - 8192) / 8192.0
-        return events.DeckValueRelative(
-            deck=self.deck.name, name="cfx", value=value
+        self.app_event(
+            events.DeckValueRelative(
+                deck=self.deck.name, name="cfx", value=value
+            )
         )
 
 
@@ -366,11 +406,17 @@ class INButton(DeckButton):
     def __init__(self, deck: "Deck") -> None:
         super().__init__(deck=deck, name="IN", channel=deck.idx, note=16)
 
-    # @override
-    # def make_events(self, on: bool) -> list[AppEvent]:
-    #     # logging.info("IN %r", on)
-    #     # self.deck.flx4.set_led((0x90 + self.deck.idx, 0x10), on)
-    #     return []
+
+# Sample blinking button
+# class INButton(DeckButton, TickConsumer):
+#     def __init__(self, deck: "Deck") -> None:
+#         super().__init__(deck=deck, name="IN", channel=deck.idx, note=16)
+#         self.flx4.add_tick_consumer(self)
+#
+#     @override
+#     def on_tick(self, ts_ns: float) -> None:
+#         on = (ts_ns // 500_000_000) % 2 == 0
+#         self.deck.flx4.set_led((0x90 + self.deck.idx, 0x10), on)
 
 
 class LoadButton(DeckButton):
@@ -644,7 +690,7 @@ class JogDial(EffectsControlWidget, DeckWidget, ControlConsumer, NoteConsumer):
                     self.app_event(
                         events.EffectsChangeReferenceAngle(
                             deck=self.deck.name,
-                            keys=self.active_keys(),
+                            keys=self.selected_keys(),
                             value=self.delta(value) / 720 * 2 * math.pi,
                         )
                     )
@@ -694,10 +740,14 @@ class Deck(FLX4Widget):
         self.name = name
         self.idx = idx
         self.stim_synth = stim_synth
+
+        self.btn_shift = self.add_widget(ShiftButton(deck=self))
+
         self.jog_dial = self.add_widget(JogDial(self, idx))
         #: Set to (bank, name) when an effect has been loaded but not yet
         #: assigned to a pad
         self.loaded_effect: tuple[str, str] | None = None
+
         self.volume = self.add_widget(Volume(self))
         self.pot_hi = self.add_widget(PitchPot(self, "hi", 7))
         self.pot_mid = self.add_widget(PitchPot(self, "mid", 11))
@@ -719,7 +769,6 @@ class Deck(FLX4Widget):
         self.slider_tempo = self.add_widget(Tempo(deck=self))
         self.slider_trim = self.add_widget(Trim(deck=self))
 
-        self.btn_shift = self.add_widget(ShiftButton(deck=self))
         self.btn_cue = self.add_widget(CueButton(deck=self))
         self.btn_shift_cue = self.add_widget(ShiftCueButton(deck=self))
         self.btn_playpause = self.add_widget(PlayPauseButton(deck=self))
@@ -779,7 +828,9 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         stim_synths: dict[str, "StimSynth"],
     ) -> None:
         super().__init__(name=name)
-        self.queue = queue
+        #: Application event queue
+        self.app_queue = queue
+
         #: Mapping of channel numbers to [control number, consumer]
         self.control_consumers: dict[int, dict[int, ControlConsumer]] = (
             defaultdict(dict)
@@ -788,6 +839,9 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         self.note_consumers: dict[int, dict[int, NoteConsumer]] = defaultdict(
             dict
         )
+        #: List of consumer to call at each processing run
+        self.tick_consumers: set[TickConsumer] = set()
+
         self.decks = {
             "left": Deck(self, "left", 0, stim_synth=stim_synths["left"]),
             "right": Deck(self, "right", 1, stim_synth=stim_synths["right"]),
@@ -810,6 +864,9 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
         self, consumer: NoteConsumer, channel: int, note: int
     ) -> None:
         self.note_consumers[channel][note] = consumer
+
+    def add_tick_consumer(self, consumer: TickConsumer) -> None:
+        self.tick_consumers.add(consumer)
 
     def set_led_old(self, channel: int, note: int, on: bool) -> None:
         """Turn off or on a LED."""
@@ -848,17 +905,16 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
     async def send_app_events(self, events: list[AppEvent]) -> None:
         """Send the given events to the queue."""
         for event in events:
-            await self.queue.put(event)
+            await self.app_queue.put(event)
 
     @override
     def midi_process_input(self, messages: list[MIDIMessage]) -> None:
         # NOTE: this runs in JACK's realtime thread
 
+        frame_time = self.midi_input.jack_client.last_frame_time
+
         # Clear batch of app events for this processing run
         self.midi_process_input_app_events = []
-
-        # TODO: allow to register widget callbacks to be called at each tick,
-        # here so that they can enqueue app events
 
         # Process incoming MIDI messages
         unprocessed: list[MIDIMessage] = []
@@ -867,8 +923,14 @@ class FLX4(MIDIInputHandler, MIDIOutputHandler):
             if not self.process_message(msg):
                 unprocessed.append(message)
 
+        # Call consumers that want to be called at each processing tick
+        if self.tick_consumers:
+            sample_rate = self.midi_input.jack_client.samplerate
+            timestamp_ns = frame_time * 1_000_000_000 // sample_rate
+            for consumer in self.tick_consumers:
+                consumer.on_tick(timestamp_ns)
+
         if unprocessed:
-            frame_time = self.midi_input.jack_client.last_frame_time
             self.midi_process_input_app_events.append(
                 events.UnhandledMIDI(
                     frame_time=frame_time, messages=unprocessed

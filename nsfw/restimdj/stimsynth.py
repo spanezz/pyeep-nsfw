@@ -147,6 +147,7 @@ class StimSynth(PublicComponent):
                         await slot.effect.set_tempo(evt.value)
                 handled = True
             case events.EffectsGain():
+                self.log.info("Set gain %f", evt.value)
                 for key in evt.keys:
                     if slot := self.effect_slots.get(key):
                         await slot.effect.set_gain(evt.value)
@@ -157,7 +158,6 @@ class StimSynth(PublicComponent):
                         await slot.effect.reference_angle_change(evt.value)
                 handled = True
             case events.Volume():
-                self.log.info("Set base power %f", evt.value)
                 self.channel.base_power = evt.value
                 # TODO: trigger sending an updated sample
                 handled = True

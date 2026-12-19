@@ -203,7 +203,11 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
             ),
         }
         self.jack = JackClient(self.name, log=self.log)
-        self.midi_input = MIDIInput("FLX4 inbound", connect_all_ports=False)
+        self.midi_input = MIDIInput(
+            "FLX4 inbound",
+            connect_all_ports=False,
+            process_when_no_messages=True,
+        )
         self.midi_output = MIDIOutput("FLX4 LED control")
         # Register outputs before inputs, so that handling inputs can enqueue
         # output MIDI messages after the output has cleared its output port
