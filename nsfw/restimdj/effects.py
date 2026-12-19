@@ -8,8 +8,8 @@ from pyeep.animator import Animator
 from .restim import Channel
 
 
-class Effect[T](Animation[T], abc.ABC):
-    """Animation tied to a performance pad."""
+class StoppableAnimation[T](Animation[T]):
+    """Animation that can be stopped and restarted."""
 
     def __init__(self, *, bank: "EffectsBank[T]", name: str) -> None:
         self.bank = bank
@@ -23,6 +23,14 @@ class Effect[T](Animation[T], abc.ABC):
 
     def stop(self) -> None:
         self.stop_requested = True
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class Effect[T](StoppableAnimation[T], abc.ABC):
+    """Animation tied to a performance pad."""
 
     @abc.abstractmethod
     async def set_pause(self, on: bool) -> None:
@@ -63,10 +71,6 @@ class Effect[T](Animation[T], abc.ABC):
     @abc.abstractmethod
     async def reference_angle_change(self, value: float) -> None:
         """Change the reference angle."""
-
-    @override
-    def __str__(self) -> str:
-        return self.name
 
 
 class EffectsBank[T](abc.ABC):

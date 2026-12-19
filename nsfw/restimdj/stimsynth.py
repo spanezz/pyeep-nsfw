@@ -78,10 +78,9 @@ class StimSynth(PublicComponent):
         self.init_effect_slot("1:3", "polar", "radius out")
         self.init_effect_slot("1:4", "polar", "radius bounce")
 
-        self.init_effect_slot("2:1", "power", "const")
-        self.init_effect_slot("2:2", "power", "rumble")
-        self.init_effect_slot("2:3", "power", "pulse")
-        self.init_effect_slot("2:4", "power", "long zap")
+        self.init_effect_slot("2:1", "power", "rumble")
+        self.init_effect_slot("2:2", "power", "pulse")
+        self.init_effect_slot("2:3", "power", "long zap")
         self.init_effect_slot("2:5", "power", "wave")
         self.init_effect_slot("2:6", "power", "climb")
 
@@ -158,8 +157,9 @@ class StimSynth(PublicComponent):
                         await slot.effect.reference_angle_change(evt.value)
                 handled = True
             case events.Volume():
-                self.log.info("Set volume to %f", evt.value)
-                self.channel.base_volume = evt.value
+                self.log.info("Set base power %f", evt.value)
+                self.channel.base_power = evt.value
+                # TODO: trigger sending an updated sample
                 handled = True
             case events.PhaseHold():
                 for effect in self.effects:
@@ -217,16 +217,20 @@ class StimSynth(PublicComponent):
                         )
                         await self.restim.send_tcode_pulse_width(value)
                         handled = True
-                    case "low":
-                        # Values from 0 to 1, default 0.09
-                        value = 0.5 + evt.value / 2
-                        self.log.info(
-                            "Set pulse random to %.2f from %.2f",
-                            value,
-                            evt.value,
-                        )
-                        await self.restim.send_tcode_pulse_random(value)
-                        handled = True
+                    # case "low":
+                    #    self.channel.base_power = evt.value
+                    #    self.log.info("Set base power to %.2f", evt.value)
+                    #    handled = True
+                    # case "low":
+                    #    # Values from 0 to 1, default 0.09
+                    #    value = 0.5 + evt.value / 2
+                    #    self.log.info(
+                    #        "Set pulse random to %.2f from %.2f",
+                    #        value,
+                    #        evt.value,
+                    #    )
+                    #    await self.restim.send_tcode_pulse_random(value)
+                    #    handled = True
                     # case "cfx":
                     #     # Values from 2 to 20, default 2
                     #     value = 11 + int(round(evt.value / 8192 * 9))

@@ -7,7 +7,7 @@ from typing import override, Callable
 from pyeep.animator import PowerAnimator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
-from .effects import Effect, EffectsBank
+from .effects import Effect, EffectsBank, StoppableAnimation
 from .restim import Channel
 
 #: Frame rate of volume animation in Hz
@@ -79,24 +79,14 @@ class EffectBase(Effect[float], abc.ABC):
         pass
 
 
-class ConstEffect(EffectBase):
-    """Constant value."""
-
-    def __init__(
-        self,
-        *,
-        bank: "EffectsBank[float]",
-        name: str,
-    ) -> None:
-        super().__init__(bank=bank, name=name)
+class Baseline(StoppableAnimation[float]):
+    """Generate a constant tick."""
 
     @override
     def value(self, time_ns: int) -> float | None:
         if self.stop_requested:
             return None
-        if self.pause:
-            return 0
-        return self.depth * 2 - 1
+        return 0.0
 
 
 class PhaseAccumulationEffect(EffectBase):
@@ -168,7 +158,6 @@ class PowerEffectsBank(EffectsBank[float]):
     """Control power animations."""
 
     EFFECTS = {
-        "const": partial(ConstEffect),
         "rumble": partial(
             SquareWaveEffect,
             freq=lambda f: 5 + 15 * (f + 1) / 2,
@@ -197,6 +186,9 @@ class PowerEffectsBank(EffectsBank[float]):
         self.animator = PowerAnimator(
             "volume", int(1_000_000_000 / POWER_FRAME_RATE)
         )
+        #: Baseline power
+        self.baseline = Baseline(bank=self, name="baseline")
+        self.baseline.start()
 
     @override
     async def animation_task(self) -> None:

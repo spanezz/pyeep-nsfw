@@ -110,10 +110,11 @@ class Channel:
         self.name = name
         self.channel = channel
         self.mixer = mixer
+        self.pause: bool = False
         #: Mixxing weight (0: channel is off, 1: full power)
         self.power: float = 1.0
-        self.pause: bool = False
-        self.base_volume: float = 0.0
+        #: Minimum baseline volume
+        self.base_power: float = 0.0
         self.last_polar: PolarPos | None = None
         self.last_volume: float | None = None
 
@@ -132,9 +133,13 @@ class Channel:
         if self.pause:
             volume = 0
         else:
-            volume = numpy.clip(self.base_volume * (1 + power) / 2, 0, 1)
-        adjusted = volume * self.power
-        if adjusted == self.last_volume:
+            volume = (
+                # Compose base volume and power, remap from 0 to 1
+                numpy.clip(self.base_power + power, 0, 1)
+                # Dim using the crossfader
+                * self.power
+            )
+        if volume == self.last_volume:
             return
-        self.last_volume = adjusted
-        await self.mixer.set_channel_volume(self, adjusted)
+        self.last_volume = volume
+        await self.mixer.set_channel_volume(self, volume)
