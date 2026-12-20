@@ -9,7 +9,7 @@ from prompt_toolkit import widgets, layout, formatted_text, filters
 from prompt_toolkit.layout import containers
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 
-from pyeep.app.asynccmd import ApplicationAsyncCmd, EventDisplayEvent
+from pyeep.app.asynccmd import ApplicationAsyncCmd, EventDisplayEntry
 from pyeep.app.base import AppEvent
 
 from nsfw.restim.synth.effects import EffectsBank
@@ -20,30 +20,30 @@ if TYPE_CHECKING:
     from .flx4 import FLX4
 
 
-class EventDisplayDJ(EventDisplayEvent):
-    def __init__(self, event: events.DJ):
-        self.last_event = event
-        self.count = 1
-
-    @override
-    def render(self) -> StyleAndTextTuples:
-        result: StyleAndTextTuples = [
-            ("", "DJ "),
-        ]
-        if self.count > 1:
-            result.append(("", f"[{self.count}] "))
-        result.append(("", str(self.last_event)))
-        return result
-
-    @override
-    def maybe_extend(self, other: "EventDisplayEvent") -> bool:
-        if not isinstance(other, EventDisplayDJ):
-            return False
-        if isinstance(other.last_event, self.last_event.__class__):
-            self.last_event = other.last_event
-            self.count += other.count
-            return True
-        return False
+# class EventDisplayDJ(EventDisplayEntry):
+#     def __init__(self, event: events.DJ):
+#         self.last_event = event
+#         self.count = 1
+#
+#     @override
+#     def render(self) -> StyleAndTextTuples:
+#         result: StyleAndTextTuples = [
+#             ("", "DJ "),
+#         ]
+#         if self.count > 1:
+#             result.append(("", f"[{self.count}] "))
+#         result.append(("", str(self.last_event)))
+#         return result
+#
+#     @override
+#     def maybe_extend(self, other: "EventDisplayEntry") -> bool:
+#         if not isinstance(other, EventDisplayDJ):
+#             return False
+#         if isinstance(other.last_event, self.last_event.__class__):
+#             self.last_event = other.last_event
+#             self.count += other.count
+#             return True
+#         return False
 
 
 class BrowseSessionConfirmEvent(AppEvent):

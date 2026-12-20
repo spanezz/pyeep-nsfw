@@ -22,6 +22,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[ui.Interface]):
 
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
+        self.interface.term.merge_window_size = 3
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
         self.mixer = Mixer(self.restim, channels=2, name="mixer", hub=self)
         self.synths = {
@@ -70,7 +71,12 @@ class RestimDJ(ApplicationAsyncCmdClientApp[ui.Interface]):
     @override
     async def main_process_event(self, evt: AppEvent) -> None:
         if isinstance(evt, events.DJ):
-            self.interface.term.add_event(ui.EventDisplayDJ(evt))
+            # self.interface.term.add_event(ui.EventDisplayDJ(evt))
+            self.log.info(
+                "DJ event: %s",
+                evt,
+                extra={"tag": evt.merge_tag()},
+            )
         match evt:
             case events.UnhandledMIDI():
                 await self.send_event(
