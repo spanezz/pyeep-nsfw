@@ -9,8 +9,8 @@ from pyeep.midisynth.jack import JackClient, MIDIInput, MIDIOutput
 from pyeep.midisynth.messages import MIDIMessages
 
 from nsfw.restim.restim import Restim
-from .stimsynth import StimSynth
-from .restim import Mixer
+from nsfw.restim.mixer import Mixer
+from nsfw.restim.synth.synth import Synth as StimSynth
 from .flx4 import FLX4
 from . import events, ui
 
@@ -114,9 +114,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[ui.Interface]):
                             )
                         self.interface.application.invalidate()
                     case _:
-                        synth = self.synths[evt.deck]
-                        if not await synth.on_event(evt):
-                            self.log.info("unhandled deck event %s", evt)
+                        await self.on_deck_event(self.synths[evt.deck], evt)
             case ui.BrowseSessionConfirmEvent():
                 logging.info(
                     "Browse confirm %s %s",
@@ -130,6 +128,55 @@ class RestimDJ(ApplicationAsyncCmdClientApp[ui.Interface]):
                     )
             case _:
                 await super().main_process_event(evt)
+
+    async def on_deck_event(self, synth: StimSynth, evt: events.Deck) -> None:
+        """Process an event from a FLX4 deck."""
+        match evt:
+            case events.Pause():
+                await synth.set_pause(evt.paused)
+            case events.EffectSet():
+                await synth.effect_set(evt.key, evt.bank, evt.name)
+            case events.EffectStart():
+                await synth.effect_start(evt.key)
+            case events.EffectStop():
+                await synth.effect_stop(evt.key)
+            case events.EffectsTempo():
+                for key in evt.keys:
+                    await synth.effect_tempo(key, evt.value)
+            case events.EffectsGain():
+                for key in evt.keys:
+                    await synth.effect_gain(key, evt.value)
+            case events.EffectsChangeReferenceAngle():
+                for key in evt.keys:
+                    await synth.effect_reference_angle(key, evt.value)
+            case events.Volume():
+                await synth.set_base_power(evt.value)
+            case events.PhaseHold():
+                await synth.phase_hold(evt.value)
+            case events.PhaseStop():
+                await synth.phase_stop()
+            case events.PhaseSave():
+                await synth.phase_save()
+            case events.PhaseRestore():
+                await synth.phase_restore()
+            case events.PhaseSpeedChange():
+                await synth.phase_speed_change(evt.value)
+            case events.PhaseSpeedChange2():
+                await synth.phase_speed_change2(evt.value)
+            case events.DeckValue():
+                match evt.name:
+                    case "cfx":
+                        await synth.set_carrier_frequency(evt.value)
+                    case "hi":
+                        await synth.set_pulse_frequency(evt.value)
+                    case "mid":
+                        await synth.set_pulse_width(evt.value)
+                    # case "low":
+                    #    await synth.set_pulse_random(evt.value)
+                    # case "cfx":
+                    #    await synth.set_pulse_rise_time(evt.value)
+            case _:
+                self.log.info("unhandled deck event %s", evt)
 
     @override
     async def init(self) -> None:

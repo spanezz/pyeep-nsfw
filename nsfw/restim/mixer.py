@@ -5,8 +5,8 @@ from typing import NamedTuple, Any, override, Unpack
 import numpy
 
 from pyeep.nodes.component import Component, ComponentArgs
-from nsfw.restim.restim import Restim
-from .sessions.sessions import Sessions
+from .restim import Restim
+from .sessions import Sessions
 
 
 class PolarPos(NamedTuple):

@@ -12,12 +12,12 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples
 from pyeep.app.asynccmd import ApplicationAsyncCmd, EventDisplayEvent
 from pyeep.app.base import AppEvent
 
-from .effects import EffectsBank
+from nsfw.restim.synth.effects import EffectsBank
+from nsfw.restim.synth.synth import Synth as StimSynth
 from . import events
 
 if TYPE_CHECKING:
     from .flx4 import FLX4
-    from .stimsynth import StimSynth
 
 
 class EventDisplayDJ(EventDisplayEvent):

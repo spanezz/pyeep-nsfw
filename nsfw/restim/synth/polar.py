@@ -3,13 +3,11 @@ import math
 from functools import partial
 from typing import override
 
-import numpy
-
 from pyeep.models.animation import Animations
 from pyeep.animator import Animator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
-from .restim import Channel, PolarPos
+from ..mixer import Channel, PolarPos
 from .effects import Effect, EffectsBank
 
 #: Frame rate of polar animation in Hz

@@ -1,4 +1,3 @@
-import logging
 import abc
 import math
 from functools import partial
@@ -8,7 +7,7 @@ from pyeep.animator import PowerAnimator
 from pyeep.midisynth.synth.synth import PhaseAccumulator
 
 from .effects import Effect, EffectsBank, StoppableAnimation
-from .restim import Channel
+from ..mixer import Channel
 
 #: Frame rate of volume animation in Hz
 POWER_FRAME_RATE = 500

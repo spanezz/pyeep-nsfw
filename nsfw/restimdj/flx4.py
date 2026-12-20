@@ -3,7 +3,7 @@ import logging
 import math
 import time as tm
 import asyncio
-from typing import override, Protocol, Any, TYPE_CHECKING
+from typing import override, Protocol, Any
 from collections import defaultdict
 
 import mido
@@ -12,10 +12,9 @@ from pyeep.app.base import AppEvent
 from pyeep.midisynth.jack import MIDIInputHandler, MIDIOutputHandler
 from pyeep.midisynth.messages import MIDIMessage
 
-from . import events
+from nsfw.restim.synth.synth import Synth as StimSynth
 
-if TYPE_CHECKING:
-    from .stimsynth import StimSynth
+from . import events
 
 
 class VmeterSource(Protocol):

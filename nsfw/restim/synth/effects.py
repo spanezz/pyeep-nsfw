@@ -5,7 +5,7 @@ from typing import override
 from pyeep.models.animation import Animation
 from pyeep.animator import Animator
 
-from .restim import Channel
+from ..mixer import Channel
 
 
 class StoppableAnimation[T](Animation[T]):
