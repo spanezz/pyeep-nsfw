@@ -1,14 +1,9 @@
 import logging
 import argparse
 import asyncio
-import datetime as dt
-from collections.abc import Sequence
-from typing import override, Unpack, Any
+from typing import override, Unpack
 
-from prompt_toolkit import widgets, layout, formatted_text, filters
-from prompt_toolkit.layout import containers
-
-from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp, ApplicationAsyncCmd
+from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp
 from pyeep.app.base import AppEvent, BaseAppArgs
 from pyeep.midisynth.jack import JackClient, MIDIInput, MIDIOutput
 from pyeep.midisynth.messages import MIDIMessages
@@ -17,178 +12,16 @@ from nsfw.restim.restim import Restim
 from .stimsynth import StimSynth
 from .restim import Mixer
 from .flx4 import FLX4
-from .effects import EffectsBank
-from . import events
+from . import events, ui
 
 
-class BrowseSessionConfirmEvent(AppEvent):
-    def __init__(self, session: "BrowseSession") -> None:
-        self.session = session
-
-
-class BrowseSession(widgets.RadioList[str]):
-    """UI side of a console load/browse session."""
-
-    def __init__(
-        self,
-        event_queue: asyncio.Queue[AppEvent],
-        items: list[tuple[str, str]],
-        *,
-        deck: str,
-    ) -> None:
-        super().__init__(items)
-        self.event_queue = event_queue
-        self.deck = deck
-
-    def up(self) -> None:
-        if self._selected_index == 0:
-            self._selected_index = len(self.values) - 1
-        else:
-            self._selected_index -= 1
-        self.current_value = self.values[self._selected_index][0]
-
-    def down(self) -> None:
-        logging.info("ItemsSelect down %d", self._selected_index)
-        if self._selected_index >= len(self.values) - 1:
-            self._selected_index = 0
-        else:
-            self._selected_index += 1
-        self.current_value = self.values[self._selected_index][0]
-
-    async def confirm(self) -> None:
-        await self.event_queue.put(BrowseSessionConfirmEvent(self))
-
-
-class BrowseEffectBank(BrowseSession):
-    def __init__(
-        self,
-        event_queue: asyncio.Queue[AppEvent],
-        *,
-        deck: str,
-        bank: EffectsBank[Any],
-    ) -> None:
-        items: list[tuple[str, str]] = [
-            (name, name) for name in bank.EFFECTS.keys()
-        ]
-        super().__init__(event_queue, items, deck=deck)
-        self.bank = bank
-
-
-class StatusDisplay:
-    """Display status on the right bar."""
-
-    container_style: str = ""
-    show_scrollbar: bool = True
-
-    def __init__(self, restimdj: "RestimDJ") -> None:
-        self.restimdj = restimdj
-        # Control and window.
-        self.control = layout.controls.FormattedTextControl(
-            self._get_text_fragments, focusable=False
-        )
-        self.window = containers.Window(
-            content=self.control,
-            style=self.container_style,
-            right_margins=[
-                layout.margins.ConditionalMargin(
-                    margin=layout.margins.ScrollbarMargin(display_arrows=True),
-                    filter=filters.Condition(lambda: self.show_scrollbar),
-                ),
-            ],
-            dont_extend_height=False,
-        )
-
-    def _get_text_fragments(self) -> formatted_text.StyleAndTextTuples:
-        now = dt.datetime.now(dt.UTC)
-        result: formatted_text.StyleAndTextTuples = []
-
-        elapsed = int(
-            round((now - self.restimdj.session_start_time).total_seconds())
-        )
-        result.append(
-            (
-                "",
-                f"Session time: {elapsed // 3600}h {(elapsed // 60) % 60}m"
-                f" {elapsed % 60}s\n",
-            )
-        )
-        for deck in self.restimdj.flx4.decks.values():
-            result.append(("", f"* {deck.name}\n"))
-            synth = self.restimdj.synths[deck.name]
-            if (loaded := deck.loaded_effect) is not None:
-                result.append(("", f"Loaded {loaded[0]}:{loaded[1]}\n"))
-            for slot in synth.effect_slots.values():
-                effect = slot.effect
-                result.append(
-                    (
-                        "",
-                        f"Slot {slot.name}: {effect.bank.name}:{effect.name}\n",
-                    )
-                )
-
-        return result
-
-    def __pt_container__(self) -> containers.Container:
-        return self.window
-
-
-class Interface(ApplicationAsyncCmd):
-    handler_objects: "RestimDJ"
-
-    def __init__(self, handler_object: "RestimDJ") -> None:
-        self.status_display = StatusDisplay(handler_object)
-        self.browse_session: BrowseSession | None = None
-        super().__init__(handler_object)
-
-    def get_sidebar(self) -> containers.AnyContainer:
-        if self.browse_session:
-            return self.browse_session
-        else:
-            return self.status_display
-
-    @override
-    def get_main_widgets(self) -> Sequence[containers.AnyContainer]:
-        main_area = containers.VSplit(
-            [
-                self.term_window,
-                widgets.VerticalLine(),
-                containers.DynamicContainer(self.get_sidebar),
-            ]
-        )
-        return [
-            main_area,
-            widgets.HorizontalLine(),
-            self.cmdline,
-        ]
-
-    async def on_event(self, evt: AppEvent) -> None:
-        match evt:
-            case events.BrowsePrevious():
-                if self.browse_session:
-                    for i in range(evt.count):
-                        self.browse_session.up()
-                    self.application.invalidate()
-            case events.BrowseNext():
-                if self.browse_session:
-                    for i in range(evt.count):
-                        self.browse_session.down()
-                    self.application.invalidate()
-            case events.BrowseEnter():
-                if self.browse_session:
-                    await self.browse_session.confirm()
-                    self.browse_session = None
-            case events.BrowseBack():
-                self.browse_session = None
-
-
-class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
+class RestimDJ(ApplicationAsyncCmdClientApp[ui.Interface]):
     """DJ Jog console input."""
 
-    interface_class = Interface
+    interface_class = ui.Interface
 
     def __init__(self, **kwargs: Unpack[BaseAppArgs]) -> None:
         super().__init__(**kwargs)
-        self.session_start_time = dt.datetime.now(dt.UTC)
         self.restim = Restim(name="restim", addr=self.args.ws, hub=self)
         self.mixer = Mixer(self.restim, channels=2, name="mixer", hub=self)
         self.synths = {
@@ -218,6 +51,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
             queue=self.main_event_queue,
             stim_synths=self.synths,
         )
+        self.interface.status_display.start_session(self.flx4, self.synths)
 
     @override
     @classmethod
@@ -235,6 +69,8 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
 
     @override
     async def main_process_event(self, evt: AppEvent) -> None:
+        if isinstance(evt, events.DJ):
+            self.interface.term.add_event(ui.EventDisplayDJ(evt))
         match evt:
             case events.UnhandledMIDI():
                 await self.send_event(
@@ -269,7 +105,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
 
                         if old_session is None or old_session.deck != evt.deck:
                             # TODO: if shift, browse deck setups instead
-                            self.interface.browse_session = BrowseEffectBank(
+                            self.interface.browse_session = ui.BrowseEffectBank(
                                 self.main_event_queue,
                                 deck=evt.deck,
                                 bank=self.synths[evt.deck].effect_banks[
@@ -281,13 +117,13 @@ class RestimDJ(ApplicationAsyncCmdClientApp[Interface]):
                         synth = self.synths[evt.deck]
                         if not await synth.on_event(evt):
                             self.log.info("unhandled deck event %s", evt)
-            case BrowseSessionConfirmEvent():
+            case ui.BrowseSessionConfirmEvent():
                 logging.info(
                     "Browse confirm %s %s",
                     evt.session.deck,
                     evt.session.current_value,
                 )
-                if isinstance(evt.session, BrowseEffectBank):
+                if isinstance(evt.session, ui.BrowseEffectBank):
                     self.flx4.decks[evt.session.deck].loaded_effect = (
                         evt.session.bank.name,
                         evt.session.current_value,
