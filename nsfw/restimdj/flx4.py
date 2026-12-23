@@ -503,6 +503,7 @@ class PerformancePadTab(DeckWidget, NoteConsumer):
     ) -> None:
         super().__init__(deck=deck)
         #: Name of the effects bank associated with this tab
+        self.name = self.TAB_NAMES[tabidx]
         self.effects_bank: str = effects_bank
         self.tabidx = tabidx
         self.channel = deck.idx

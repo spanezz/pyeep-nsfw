@@ -52,7 +52,7 @@ class RestimDJ(ApplicationAsyncCmdClientApp[ui.Interface]):
             queue=self.main_event_queue,
             stim_synths=self.synths,
         )
-        self.interface.status_display.start_session(self.flx4, self.synths)
+        self.interface.start_session(self.flx4, self.synths)
 
     @override
     @classmethod
