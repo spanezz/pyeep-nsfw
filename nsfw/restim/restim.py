@@ -71,7 +71,7 @@ class Restim(PublicComponent):
             "e2": PercentAxis("E2", zero=0),
             "e3": PercentAxis("E3", zero=0),
             "e4": PercentAxis("E4", zero=0),
-            "volume": PercentAxis("V0", zero=0.5),
+            "volume": PercentAxis("V0", zero=0),
             "frequency": PercentAxis("C0", zero=0.7),
             "pulse_frequency": PercentAxis("P0", zero=0.7),
             "pulse_width": PercentAxis("P1", zero=0.5),
@@ -115,6 +115,11 @@ class Restim(PublicComponent):
         await self.hub.main_event_queue.put(
             AppEventShutdown("Restim server disconnected")
         )
+
+    def set_zeros(self) -> None:
+        """Set all axes to their zero values."""
+        for axis in self.axes.values():
+            axis.set(axis.zero)
 
     async def flush_axes(self) -> None:
         """Send TCode commands for all changed axes."""
