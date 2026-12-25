@@ -9,23 +9,11 @@ from typing import override, Unpack
 from pyeep.app.asynccmd import ApplicationAsyncCmdClientApp
 from pyeep.app.base import AppEvent, BaseAppArgs
 from pyeep.utils.systemd_time import parse_timespan
+from pyeep.utils.asynctimer import NondriftingWait
 
 from nsfw.funscript.session import Session
 
 from .restim import Restim
-
-
-class NondriftingWait:
-    def __init__(self) -> None:
-        self.initial_ns: int = tm.monotonic_ns()
-
-    def skip_until(self, next_time_ns: int) -> None:
-        self.initial_ns -= next_time_ns
-
-    async def sleep_until(self, next_time_ns: int) -> None:
-        next_ns = self.initial_ns + next_time_ns
-        now_ns = tm.monotonic_ns()
-        await asyncio.sleep((next_ns - now_ns) / 1_000_000_000)
 
 
 class Play(ApplicationAsyncCmdClientApp):
@@ -69,7 +57,7 @@ class Play(ApplicationAsyncCmdClientApp):
 
     def format_ms(self, time_ms: int) -> str:
         s = time_ms // 1_000
-        return f"{s//3000:02d}:{(s//60) % 60:02d}:{s % 60:02d}"
+        return f"{s//3600:02d}:{(s//60) % 60:02d}:{s % 60:02d}"
 
     async def play(self, at: dt.timedelta = dt.timedelta(0)) -> None:
         start_ms = int(at / dt.timedelta(milliseconds=1))
