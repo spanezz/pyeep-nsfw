@@ -134,6 +134,6 @@ class Session:
             axes.append(Axis.load(f, axis_name))
 
         if session_name is None:
-            raise FunscriptError(path, "no axes found")
+            raise FunscriptError(path, f"no axes found {name=}")
 
         return cls(session_name, axes)

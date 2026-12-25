@@ -10,7 +10,7 @@ from rich.table import Table
 
 from pyeep.utils.cmdline import Command
 from pyeep.utils.systemd_time import parse_timespan
-from .funscript import Session
+from .session import Session
 
 console = Console()
 
