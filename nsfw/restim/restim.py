@@ -1,12 +1,59 @@
+import abc
 import asyncio
 from typing import override, Unpack
 
 import aiohttp
 
+import numpy as np
+
 from pyeep.app.base import BaseApp, AppEventShutdown
 from pyeep.models.messages import Message
 from pyeep.nodes import PublicComponent, ComponentArgs
 from nsfw.messages import RestimCommand
+
+
+class Axis[T](abc.ABC):
+    """A TCode axis."""
+
+    def __init__(self, tcode_name: str, *, zero: T) -> None:
+        """
+        :param tcode_name: the axis name in TCode (e.g. ``L0``, ``V0``, ...)
+        :param zero: the default value for this axis
+        """
+        self.tcode_name = tcode_name
+        self.zero = zero
+        self.last_value: T = zero
+        self.changed: bool = True
+
+    def set(self, value: T) -> bool:
+        """
+        Set the value for this axis.
+
+        :returns: True if the value changes from the last, False otherwise
+        """
+        if self.last_value == value:
+            return False
+        self.last_value = value
+        self.changed = True
+        return True
+
+    @abc.abstractmethod
+    def tcode(self) -> str:
+        """Generate a TCode command for the last set value."""
+        # restim parses as: value = float(value) / (10**len(value))
+
+    def mark_sent(self) -> None:
+        """Mark the last value as current."""
+        self.changed = False
+
+
+class PercentAxis(Axis[float]):
+    """Axis accepting float values from 0 to 1."""
+
+    @override
+    def tcode(self) -> str:
+        ival = np.clip(round(self.last_value * 100000), 0, 99999)
+        return f"{self.tcode_name}{ival:05d}"
 
 
 class Restim(PublicComponent):
@@ -17,6 +64,20 @@ class Restim(PublicComponent):
         self.addr = addr
         self.tcode_ws: aiohttp.ClientWebSocketResponse | None = None
         self.connected_event = asyncio.Event()
+        self.axes = {
+            "alpha": PercentAxis("L0", zero=0.5),
+            "beta": PercentAxis("L1", zero=0.5),
+            "e1": PercentAxis("E1", zero=0),
+            "e2": PercentAxis("E2", zero=0),
+            "e3": PercentAxis("E3", zero=0),
+            "e4": PercentAxis("E4", zero=0),
+            "volume": PercentAxis("V0", zero=0.5),
+            "frequency": PercentAxis("C0", zero=0.7),
+            "pulse_frequency": PercentAxis("P0", zero=0.7),
+            "pulse_width": PercentAxis("P1", zero=0.5),
+            "pulse_random": PercentAxis("P2", zero=0.1),
+            "pulse_rise_time": PercentAxis("P3", zero=0.5),
+        }
 
     async def tcode_connect(self) -> None:
         """Connect to the server and handle message traffic."""
@@ -24,6 +85,7 @@ class Restim(PublicComponent):
             async with session.ws_connect(self.addr) as ws:
                 try:
                     self.tcode_ws = ws
+                    await self.flush_axes()
                     self.connected_event.set()
                     async for wsmsg in ws:
                         match wsmsg.type:
@@ -53,6 +115,19 @@ class Restim(PublicComponent):
         await self.hub.main_event_queue.put(
             AppEventShutdown("Restim server disconnected")
         )
+
+    async def flush_axes(self) -> None:
+        """Send TCode commands for all changed axes."""
+        if self.tcode_ws is None:
+            self.log.error("T-Code socket is not connected")
+            return
+        commands: list[str] = []
+        for axis in self.axes.values():
+            if axis.changed:
+                commands.append(axis.tcode())
+                axis.mark_sent()
+        if commands:
+            await self.tcode_ws.send_str(" ".join(commands))
 
     async def set_channel(
         self, channel: str, value: float, duration: float = 0

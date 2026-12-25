@@ -63,6 +63,9 @@ class Mixer(Component):
         self.session_writer = self.sessions.create()
         self.channel_coords = numpy.zeros((channels, 2))
         self.channel_volume = numpy.zeros(channels)
+        self.alpha = self.restim.axes["alpha"]
+        self.beta = self.restim.axes["beta"]
+        self.volume = self.restim.axes["volume"]
 
     @override
     async def shutdown(self) -> None:
@@ -72,20 +75,24 @@ class Mixer(Component):
     @override
     async def init(self) -> None:
         await super().init()
-        await self.set_alpha_beta(0.5, 0.5)
-        await self.set_volume(0)
 
     @override
     async def main(self) -> None:
         await asyncio.Event().wait()
 
     async def set_alpha_beta(self, alpha: float, beta: float) -> None:
-        await self.restim.send_tcode_alpha_beta(alpha, beta)
-        self.session_writer.append(a=alpha, b=beta)
+        try:
+            self.alpha.set(alpha)
+            self.beta.set(beta)
+            await self.restim.flush_axes()
+        finally:
+            self.session_writer.append(a=alpha, b=beta)
 
     async def set_volume(self, volume: float) -> None:
-        await self.restim.send_tcode_volume(volume)
-        self.session_writer.append(v=volume)
+        try:
+            self.volume.set(volume)
+        finally:
+            self.session_writer.append(v=volume)
 
     async def set_channel_polar(
         self, channel: "Channel", value: PolarPos
